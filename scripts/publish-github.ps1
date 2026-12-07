@@ -26,11 +26,11 @@ if (-not (Test-Path $apkPath)) {
     throw "Verified APK not found: $apkPath. Run scripts/release-build.ps1 first."
 }
 
-# Extract latest version bullet items from CHANGELOG.md
+# Extract latest version bullet items from CHANGELOG.md (UTF-8)
 $changelogPath = Join-Path $projDir "CHANGELOG.md"
 $bullets = New-Object System.Collections.Generic.List[string]
 if (Test-Path $changelogPath) {
-    $lines = Get-Content $changelogPath -Encoding UTF8
+    $lines = [System.IO.File]::ReadAllLines($changelogPath, [System.Text.Encoding]::UTF8)
     $inSection = $false
     foreach ($line in $lines) {
         if ($line -match "^##\s+v$([regex]::Escape($vn))\b") {
@@ -47,11 +47,12 @@ if (Test-Path $changelogPath) {
     }
 }
 if ($bullets.Count -eq 0) {
-    $bullets.Add("Flow115 $tag (build $vc) 常规优化与稳定性提升")
+    $bullets.Add("Flow115 $tag (build $vc) release")
 }
 
 $sha256 = (Get-FileHash -Path $apkPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sizeBytes = (Get-Item $apkPath).Length
+$sizeMb = [math]::Round($sizeBytes / 1MB, 2)
 $publishedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm")
 $apkUrl = "https://github.com/$Repo/releases/download/$tag/$apkName"
 
@@ -69,19 +70,21 @@ $manifestObj = [ordered]@{
     changelog   = $bullets.ToArray()
 }
 $manifestJson = $manifestObj | ConvertTo-Json -Depth 4
-[System.IO.File]::WriteAllText($latestJsonPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($latestJsonPath, $manifestJson, $utf8NoBom)
 
 $notesPath = Join-Path $releaseOutDir "release-notes.md"
-$notesText = @(
-    "## Flow115 $tag (build $vc)",
-    "",
-    ($bullets | ForEach-Object { "- $_" }),
-    "",
-    "- **APK**: ``$apkName`` ($([math]::Round($sizeBytes / 1MB, 2)) MB)",
-    "- **SHA-256**: ``$sha256``",
-    "- **签名策略**: 固定发布证书，支持直接覆盖升级（保留登录与设置）"
-) -join "`n"
-[System.IO.File]::WriteAllText($notesPath, $notesText, (New-Object System.Text.UTF8Encoding($false)))
+$noteLines = New-Object System.Collections.Generic.List[string]
+$noteLines.Add("## Flow115 $tag (build $vc)")
+$noteLines.Add("")
+foreach ($b in $bullets) {
+    $noteLines.Add("- $b")
+}
+$noteLines.Add("")
+$noteLines.Add("- **APK**: ``$apkName`` ($sizeMb MB)")
+$noteLines.Add("- **SHA-256**: ``$sha256``")
+$noteLines.Add("- **Update**: Fixed signing certificate for seamless in-place upgrade")
+[System.IO.File]::WriteAllText($notesPath, ($noteLines -join "`n"), $utf8NoBom)
 
 Push-Location $projDir
 try {
@@ -100,7 +103,6 @@ try {
         throw "git push failed with exit code $LASTEXITCODE"
     }
 
-    # Check if release tag already exists
     & $ghExe release view $tag --repo $Repo *> $null
     if ($LASTEXITCODE -eq 0) {
         & $ghExe release upload $tag $apkPath $latestJsonPath --repo $Repo --clobber
