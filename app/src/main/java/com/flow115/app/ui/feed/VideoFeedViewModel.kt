@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.flow115.app.data.download.MediaDownloadState
+import com.flow115.app.data.download.VideoDownloadManager
 import com.flow115.app.data.model.FeedSource
 import com.flow115.app.data.model.FileItem
 import com.flow115.app.data.model.QualityMode
@@ -55,7 +57,8 @@ data class VideoFeedUiState(
     val isLandscape: Boolean = false,
     val isCleanMode: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val downloads: Map<String, MediaDownloadState> = emptyMap()
 )
 
 class VideoFeedViewModel(
@@ -63,7 +66,8 @@ class VideoFeedViewModel(
     private val repository: Flow115Repository,
     private val sessionStore: SessionStore,
     private val playQueueHolder: PlayQueueHolder,
-    videoCacheHolder: VideoCacheHolder
+    videoCacheHolder: VideoCacheHolder,
+    private val videoDownloadManager: VideoDownloadManager
 ) : ViewModel() {
 
     val playerPool = FeedPlayerPool(appContext, videoCacheHolder)
@@ -139,6 +143,11 @@ class VideoFeedViewModel(
         viewModelScope.launch {
             playQueueHolder.queue.collect { q ->
                 _uiState.update { it.copy(items = q.items, queueTitle = q.title) }
+            }
+        }
+        viewModelScope.launch {
+            videoDownloadManager.tasks.collect { map ->
+                _uiState.update { it.copy(downloads = map) }
             }
         }
 
@@ -425,6 +434,12 @@ class VideoFeedViewModel(
                     showToast(err.message ?: "收藏同步失败")
                 }
         }
+    }
+
+    fun downloadVideo(pageIndex: Int) {
+        val item = _uiState.value.items.getOrNull(pageIndex) ?: return
+        val message = videoDownloadManager.startOrToggleDownload(item)
+        showToast(message)
     }
 
     fun onHostPause() {

@@ -76,4 +76,17 @@ class VideoModelTest {
         assertEquals("2.50 MB", formatFileBytes(2_621_440L))
         assertEquals("1.5 MB/s", formatTransferSpeed(1_572_864L))
     }
+
+    @Test
+    fun fileItemRecognizesImagesAndGuessesMimeTypes() {
+        val photo = FileItem(fileId = "10", name = "cover.jpg", ext = "jpg")
+        val mkv = FileItem(fileId = "11", name = "movie.mkv", ext = "mkv", rawIsVideo = 1)
+        val zip = FileItem(fileId = "12", name = "archive.zip", ext = "zip")
+
+        assertTrue(photo.isImage)
+        assertFalse(photo.isVideo)
+        assertEquals("image/jpeg", photo.guessMimeType())
+        assertEquals("video/x-matroska", mkv.guessMimeType())
+        assertEquals("application/zip", zip.guessMimeType())
+    }
 }

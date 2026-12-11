@@ -2,6 +2,8 @@ package com.flow115.app.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.flow115.app.data.download.MediaDownloadState
+import com.flow115.app.data.download.VideoDownloadManager
 import com.flow115.app.data.model.FeedSource
 import com.flow115.app.data.model.FileItem
 import com.flow115.app.data.model.PathNode
@@ -48,7 +50,8 @@ data class LibraryUiState(
     val profile: UserProfile? = null,
     val defaultQuality: QualityMode = QualityMode.INSTANT_M3U8,
     val autoAdvance: Boolean = false,
-    val updateManifestUrl: String = ""
+    val updateManifestUrl: String = "",
+    val downloads: Map<String, MediaDownloadState> = emptyMap()
 ) {
     val hasMore: Boolean
         get() = totalCount > nextOffset && (folders.isNotEmpty() || videos.isNotEmpty() || otherFiles.isNotEmpty())
@@ -65,7 +68,8 @@ class LibraryViewModel(
     private val repository: Flow115Repository,
     private val sessionStore: SessionStore,
     private val playQueueHolder: PlayQueueHolder,
-    private val videoCacheHolder: VideoCacheHolder
+    private val videoCacheHolder: VideoCacheHolder,
+    private val videoDownloadManager: VideoDownloadManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -100,6 +104,11 @@ class LibraryViewModel(
         viewModelScope.launch {
             sessionStore.updateManifestUrlFlow.collect { url ->
                 _uiState.update { it.copy(updateManifestUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            videoDownloadManager.tasks.collect { map ->
+                _uiState.update { it.copy(downloads = map) }
             }
         }
         // 监听短视频流里的点赞/星标变更，实时回写到文件库/收藏夹卡片
@@ -185,10 +194,35 @@ class LibraryViewModel(
         return false
     }
 
+    fun setVideoOnly(videoOnly: Boolean) {
+        if (_uiState.value.videoOnly == videoOnly) return
+        _uiState.update { it.copy(videoOnly = videoOnly) }
+        viewModelScope.launch { sessionStore.setVideoOnlyDefault(videoOnly) }
+
+        val state = _uiState.value
+        _scrollToTopEvents.tryEmit(Unit)
+
+        if (state.activeTab == LibraryTab.FAVORITES || state.isSearchMode) {
+            refresh()
+            showToast(if (videoOnly) "已切换：仅看视频" else "已切换：显示全部文件")
+        } else {
+            val otherCount = state.otherFiles.size
+            val msg = if (videoOnly) {
+                if (otherCount > 0) "仅看视频（已隐藏 $otherCount 个非视频文件）" else "仅看视频模式"
+            } else {
+                if (otherCount > 0) "已显示全部文件（含 $otherCount 个其他文件）" else "当前目录暂无其他类型文件"
+            }
+            showToast(msg)
+        }
+    }
+
     fun toggleVideoOnly() {
-        val next = !_uiState.value.videoOnly
-        _uiState.update { it.copy(videoOnly = next) }
-        viewModelScope.launch { sessionStore.setVideoOnlyDefault(next) }
+        setVideoOnly(!_uiState.value.videoOnly)
+    }
+
+    fun downloadFile(item: FileItem) {
+        val msg = videoDownloadManager.startOrToggleDownload(item)
+        showToast(msg)
     }
 
     fun selectSort(sort: SortOption) {
@@ -266,7 +300,11 @@ class LibraryViewModel(
             }
 
             state.activeTab == LibraryTab.FAVORITES -> {
-                repository.loadFavorites(sort = state.sortOption, offset = offset)
+                repository.loadFavorites(
+                    sort = state.sortOption,
+                    videoOnly = state.videoOnly,
+                    offset = offset
+                )
             }
 
             else -> {

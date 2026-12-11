@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.flow115.app.data.download.VideoDownloadManager
 import com.flow115.app.data.network.Auth115Manager
 import com.flow115.app.data.network.NetworkClient
 import com.flow115.app.data.network.SessionStore
@@ -23,6 +24,7 @@ class AppContainer(application: Application) {
     val videoCacheHolder = VideoCacheHolder(application, networkClient)
     val playQueueHolder = PlayQueueHolder()
     val updateManager = UpdateManager(application, sessionStore)
+    val videoDownloadManager = VideoDownloadManager(application, repository, networkClient)
 }
 
 class Flow115App : Application(), ImageLoaderFactory {

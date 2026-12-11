@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -83,9 +84,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.flow115.app.BuildConfig
+import com.flow115.app.data.model.FileItem
 import com.flow115.app.data.model.QualityMode
 import com.flow115.app.data.model.SortOption
 import com.flow115.app.data.update.UpdateManager
@@ -111,7 +115,9 @@ fun LibraryScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showUpdateUrlDialog by remember { mutableStateOf(false) }
     var updateUrlDraft by remember { mutableStateOf("") }
+    var previewImageItem by remember { mutableStateOf<FileItem?>(null) }
     var foldersCollapsed by remember(state.currentCid, state.activeTab) { mutableStateOf(false) }
+    var othersCollapsed by remember(state.currentCid, state.activeTab) { mutableStateOf(false) }
 
     BackHandler(enabled = state.isSearchMode || (state.activeTab == LibraryTab.FILES && state.breadcrumbs.size > 1)) {
         viewModel.navigateBack()
@@ -235,10 +241,18 @@ fun LibraryScreen(
                         Text(
                             text = buildString {
                                 append("${state.videos.size} 个视频")
+                                if (!state.videoOnly && state.otherFiles.isNotEmpty()) {
+                                    append(" · ${state.otherFiles.size} 个其他文件")
+                                }
                                 if (state.folders.isNotEmpty()) append(" · ${state.folders.size} 个文件夹")
+                                if (state.videoOnly && state.otherFiles.isNotEmpty()) {
+                                    append(" · 已隐藏 ${state.otherFiles.size} 项")
+                                }
                             },
                             color = FlowColors.TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -336,7 +350,7 @@ fun LibraryScreen(
                 }
             }
 
-            // 筛选与快捷状态栏（默认「仅视频」开启）
+            // 筛选与快捷状态栏：清晰的双段切换（仅视频 | 全部文件）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,11 +358,25 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterPill(
-                    label = if (state.videoOnly) "默认仅看视频" else "显示全部文件",
-                    selected = state.videoOnly,
-                    onClick = viewModel::toggleVideoOnly
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(FlowColors.BgCard)
+                        .border(1.dp, FlowColors.Hairline, RoundedCornerShape(13.dp))
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SegmentFilterChip(
+                        label = "仅视频",
+                        selected = state.videoOnly,
+                        onClick = { viewModel.setVideoOnly(true) }
+                    )
+                    SegmentFilterChip(
+                        label = if (state.otherFiles.isNotEmpty()) "全部 (${state.otherFiles.size + state.videos.size})" else "全部文件",
+                        selected = !state.videoOnly,
+                        onClick = { viewModel.setVideoOnly(false) }
+                    )
+                }
                 FilterPill(
                     label = state.sortOption.label,
                     selected = false,
@@ -468,7 +496,61 @@ fun LibraryScreen(
                                 }
                             }
 
-                            if (state.folders.isNotEmpty() && state.videos.isNotEmpty()) {
+                            // 切换到「全部文件」时立刻展示其他类型文件（位于文件夹下方、视频上方，切换即刻可见）
+                            if (!state.videoOnly && state.otherFiles.isNotEmpty()) {
+                                item(span = { GridItemSpan(2) }, key = "others_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "其他文件 (${state.otherFiles.size})",
+                                            color = FlowColors.Indigo,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (state.videos.isNotEmpty()) {
+                                            Text(
+                                                text = if (othersCollapsed) "展开" else "收起",
+                                                color = FlowColors.Cyan,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { othersCollapsed = !othersCollapsed }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!othersCollapsed) {
+                                    items(
+                                        count = state.otherFiles.size,
+                                        span = { GridItemSpan(2) },
+                                        key = { "other_${state.otherFiles[it].uniqueKey}" }
+                                    ) { idx ->
+                                        val other = state.otherFiles[idx]
+                                        val dlKey = other.pickCode.ifBlank { other.uniqueKey }
+                                        NonVideoFileRow(
+                                            item = other,
+                                            downloadState = state.downloads[dlKey],
+                                            onClick = {
+                                                if (other.isImage && other.thumbUrl.isNotBlank()) {
+                                                    previewImageItem = other
+                                                } else {
+                                                    viewModel.downloadFile(other)
+                                                }
+                                            },
+                                            onDownloadClick = { viewModel.downloadFile(other) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if ((state.folders.isNotEmpty() || (!state.videoOnly && state.otherFiles.isNotEmpty())) && state.videos.isNotEmpty()) {
                                 item(span = { GridItemSpan(2) }, key = "videos_header") {
                                     Text(
                                         text = "视频 (${state.videos.size})",
@@ -480,7 +562,8 @@ fun LibraryScreen(
                                 }
                             }
 
-                            if (state.videos.isEmpty()) {
+                            val showEmptyState = state.videos.isEmpty() && (state.videoOnly || state.otherFiles.isEmpty())
+                            if (showEmptyState) {
                                 item(span = { GridItemSpan(2) }, key = "empty_videos") {
                                     Box(
                                         modifier = Modifier
@@ -499,20 +582,27 @@ fun LibraryScreen(
                                                 modifier = Modifier.size(44.dp)
                                             )
                                             Text(
-                                                text = if (state.folders.isNotEmpty()) {
-                                                    "当前目录暂无视频，点上方文件夹进入"
-                                                } else if (state.activeTab == LibraryTab.FAVORITES) {
-                                                    "115 收藏夹中还没有星标视频"
-                                                } else {
-                                                    "这里空空如也"
+                                                text = when {
+                                                    state.videoOnly && state.otherFiles.isNotEmpty() ->
+                                                        "当前目录暂无视频，已隐藏 ${state.otherFiles.size} 个其他文件"
+                                                    state.folders.isNotEmpty() ->
+                                                        "当前目录暂无视频，点上方文件夹进入"
+                                                    state.activeTab == LibraryTab.FAVORITES ->
+                                                        "115 收藏夹中还没有星标视频"
+                                                    else -> "这里空空如也"
                                                 },
                                                 color = FlowColors.TextSecondary,
                                                 fontSize = 14.sp
                                             )
+                                            if (state.videoOnly && state.otherFiles.isNotEmpty()) {
+                                                TextButton(onClick = { viewModel.setVideoOnly(false) }) {
+                                                    Text("切换显示全部文件", color = FlowColors.Cyan, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            } else {
+                            } else if (state.videos.isNotEmpty()) {
                                 itemsIndexed(
                                     items = state.videos,
                                     key = { _, item -> item.uniqueKey }
@@ -522,25 +612,6 @@ fun LibraryScreen(
                                         onClick = { viewModel.launchVideoFeed(index, onOpenVideoFeed) },
                                         onToggleStar = { viewModel.toggleStar(video) }
                                     )
-                                }
-                            }
-
-                            // 关闭「仅视频」时附带展示其他文件
-                            if (!state.videoOnly && state.otherFiles.isNotEmpty()) {
-                                item(span = { GridItemSpan(2) }, key = "others_header") {
-                                    Text(
-                                        text = "其他文件 (${state.otherFiles.size})",
-                                        color = FlowColors.TextMuted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(top = 8.dp)
-                                    )
-                                }
-                                items(
-                                    count = state.otherFiles.size,
-                                    span = { GridItemSpan(2) },
-                                    key = { "other_${state.otherFiles[it].uniqueKey}" }
-                                ) { idx ->
-                                    NonVideoFileRow(item = state.otherFiles[idx])
                                 }
                             }
 
@@ -900,6 +971,78 @@ fun LibraryScreen(
                     Text("取消", color = FlowColors.TextSecondary)
                 }
             }
+        )
+    }
+
+    previewImageItem?.let { img ->
+        Dialog(
+            onDismissRequest = { previewImageItem = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xEE05070B))
+                    .clickable { previewImageItem = null }
+            ) {
+                AsyncImage(
+                    model = img.thumbUrl,
+                    contentDescription = img.name,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentScale = ContentScale.Fit
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = img.name,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row {
+                        IconButton(onClick = { viewModel.downloadFile(img) }) {
+                            Icon(Icons.Rounded.Download, contentDescription = "下载原图", tint = FlowColors.Cyan)
+                        }
+                        IconButton(onClick = { previewImageItem = null }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Color(0x3338BDF8) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) FlowColors.Cyan else FlowColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
     }
 }

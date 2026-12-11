@@ -165,7 +165,8 @@ private fun Flow115Root(
                                 repository = container.repository,
                                 sessionStore = container.sessionStore,
                                 playQueueHolder = container.playQueueHolder,
-                                videoCacheHolder = container.videoCacheHolder
+                                videoCacheHolder = container.videoCacheHolder,
+                                videoDownloadManager = container.videoDownloadManager
                             )
                         }
                     )
@@ -189,7 +190,8 @@ private fun Flow115Root(
                                 repository = container.repository,
                                 sessionStore = container.sessionStore,
                                 playQueueHolder = container.playQueueHolder,
-                                videoCacheHolder = container.videoCacheHolder
+                                videoCacheHolder = container.videoCacheHolder,
+                                videoDownloadManager = container.videoDownloadManager
                             )
                         }
                     )

@@ -47,6 +47,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -104,8 +106,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
+import com.flow115.app.data.download.MediaDownloadState
 import com.flow115.app.data.model.FileItem
 import com.flow115.app.data.model.QualityMode
+import com.flow115.app.data.update.formatFileBytes
+import com.flow115.app.data.update.formatTransferSpeed
 import com.flow115.app.ui.theme.FlowColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -232,6 +237,8 @@ fun VideoFeedScreen(
                 viewModel.getPlayerForPage(pageIndex)
             }
             val isCurrentPage = pageIndex == pagerState.currentPage
+            val downloadKey = item.pickCode.ifBlank { item.uniqueKey }
+            val downloadState = state.downloads[downloadKey]
 
             VideoFeedPage(
                 item = item,
@@ -239,6 +246,7 @@ fun VideoFeedScreen(
                 totalCount = state.items.size,
                 queueTitle = state.queueTitle,
                 pageState = pageState,
+                downloadState = downloadState,
                 player = player,
                 isCurrentPage = isCurrentPage,
                 currentPositionMs = if (isCurrentPage) state.currentPositionMs else 0L,
@@ -255,6 +263,7 @@ fun VideoFeedScreen(
                 onTogglePlayPause = { viewModel.togglePlayPause(pageIndex) },
                 onDoubleTapStar = { viewModel.toggleStar(pageIndex, forceStarOnly = true) },
                 onToggleStar = { viewModel.toggleStar(pageIndex, forceStarOnly = false) },
+                onDownloadClick = { viewModel.downloadVideo(pageIndex) },
                 onLongPressFastForward = viewModel::setLongPressFastForward,
                 onToggleQuality = { viewModel.toggleQuality(pageIndex) },
                 onCycleSpeed = viewModel::cycleSpeed,
@@ -437,6 +446,7 @@ private fun VideoFeedPage(
     totalCount: Int,
     queueTitle: String,
     pageState: PagePlaybackState,
+    downloadState: MediaDownloadState?,
     player: ExoPlayer?,
     isCurrentPage: Boolean,
     currentPositionMs: Long,
@@ -451,6 +461,7 @@ private fun VideoFeedPage(
     onTogglePlayPause: () -> Unit,
     onDoubleTapStar: () -> Unit,
     onToggleStar: () -> Unit,
+    onDownloadClick: () -> Unit,
     onLongPressFastForward: (Boolean) -> Unit,
     onToggleQuality: () -> Unit,
     onCycleSpeed: () -> Unit,
@@ -941,13 +952,17 @@ private fun VideoFeedPage(
                     .navigationBarsPadding()
                     .padding(end = 12.dp, bottom = 92.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 FeedActionButton(
                     icon = if (item.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                     label = if (item.isStarred) "已收藏" else "收藏",
                     tint = if (item.isStarred) FlowColors.Gold else Color.White,
                     onClick = onToggleStar
+                )
+                FeedDownloadButton(
+                    downloadState = downloadState,
+                    onClick = onDownloadClick
                 )
                 FeedActionButton(
                     icon = Icons.Rounded.Speed,
@@ -1004,6 +1019,24 @@ private fun VideoFeedPage(
                         lineHeight = 20.sp
                     )
                     Spacer(Modifier.height(4.dp))
+                    if (downloadState is MediaDownloadState.Downloading) {
+                        val spd = formatTransferSpeed(downloadState.speedBytesPerSec)
+                        Text(
+                            text = buildString {
+                                append("原画下载中 ${downloadState.percent}% · ${formatFileBytes(downloadState.downloadedBytes)}")
+                                if (downloadState.totalBytes > 0L) append("/${formatFileBytes(downloadState.totalBytes)}")
+                                if (spd.isNotEmpty()) append(" · $spd")
+                            },
+                            color = FlowColors.Cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x99080A10))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1104,6 +1137,90 @@ private fun VideoFeedPage(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FeedDownloadButton(
+    downloadState: MediaDownloadState?,
+    onClick: () -> Unit
+) {
+    val label = when (downloadState) {
+        MediaDownloadState.Resolving -> "解析中"
+        is MediaDownloadState.Downloading -> "${downloadState.percent}%"
+        is MediaDownloadState.Completed -> "已保存"
+        is MediaDownloadState.Failed -> "重试"
+        null -> "下载"
+    }
+    val tint = when (downloadState) {
+        MediaDownloadState.Resolving, is MediaDownloadState.Downloading -> FlowColors.Cyan
+        is MediaDownloadState.Completed -> FlowColors.Emerald
+        is MediaDownloadState.Failed -> FlowColors.Rose
+        null -> Color.White
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0x55080A10))
+                .border(0.8.dp, if (downloadState != null) tint.copy(alpha = 0.65f) else Color(0x33FFFFFF), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            when (downloadState) {
+                MediaDownloadState.Resolving -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = FlowColors.Cyan,
+                        strokeWidth = 2.4.dp
+                    )
+                }
+
+                is MediaDownloadState.Downloading -> {
+                    CircularProgressIndicator(
+                        progress = { downloadState.progress.coerceIn(0.04f, 1f) },
+                        modifier = Modifier.size(34.dp),
+                        color = FlowColors.Cyan,
+                        trackColor = Color(0x33FFFFFF),
+                        strokeWidth = 2.8.dp
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "下载中",
+                        tint = FlowColors.Cyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                is MediaDownloadState.Completed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadDone,
+                        contentDescription = "已保存",
+                        tint = FlowColors.Emerald,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+
+                else -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "下载视频",
+                        tint = tint,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = if (downloadState != null) tint else Color(0xEEFFFFFF),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

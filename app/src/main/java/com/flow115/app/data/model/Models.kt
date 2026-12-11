@@ -61,6 +61,40 @@ data class FileItem(
     val isPlayableVideo: Boolean
         get() = isVideo && pickCode.isNotBlank()
 
+    val isImage: Boolean
+        get() {
+            if (isFolder) return false
+            val lowerExt = ext.lowercase().ifEmpty {
+                name.substringAfterLast('.', "").lowercase()
+            }
+            return lowerExt in IMAGE_EXTENSIONS
+        }
+
+    fun guessMimeType(): String {
+        val lowerExt = ext.lowercase().ifEmpty {
+            name.substringAfterLast('.', "").lowercase()
+        }
+        return when (lowerExt) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "flv" -> "video/x-flv"
+            "ts", "m2ts" -> "video/mp2t"
+            "3gp" -> "video/3gpp"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            else -> if (isVideo) "video/mp4" else "application/octet-stream"
+        }
+    }
+
     val progressFraction: Float
         get() = if (playLongSeconds > 1.0 && watchedSeconds > 0) {
             (watchedSeconds / playLongSeconds.toFloat()).coerceIn(0f, 1f)
@@ -103,6 +137,9 @@ data class FileItem(
     companion object {
         private val VIDEO_EXTENSIONS = setOf(
             "mp4", "mkv", "mov", "avi", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "rmvb", "3gp", "mpg", "mpeg"
+        )
+        private val IMAGE_EXTENSIONS = setOf(
+            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"
         )
     }
 }

@@ -108,9 +108,12 @@ class Flow115Repository(
 
     /**
      * 加载 115 原版收藏夹（星标文件与星标文件夹）
+     * videoOnly=true 时传 type=4，只拉取星标视频避免被大量星标图片挤占分页；
+     * videoOnly=false 时传 type=0，返回全部星标文件。
      */
     suspend fun loadFavorites(
         sort: SortOption,
+        videoOnly: Boolean = true,
         offset: Int = 0,
         limit: Int = 115
     ): Result<FilesResponse> = withContext(Dispatchers.IO) {
@@ -122,6 +125,7 @@ class Flow115Repository(
             val resp = api.getStarredFiles(
                 offset = offset,
                 limit = limit,
+                type = if (videoOnly) 4 else 0,
                 asc = sort.asc,
                 order = apiOrder
             )
@@ -269,6 +273,24 @@ class Flow115Repository(
             }
 
             error(info.error.ifBlank { "视频解析失败，可能尚未完成云端转码或需验证" })
+        }
+    }
+
+    /**
+     * 为下载器获取原始文件直链（优先 proapi M115 原画直链，视频失败时回退 115vod origin_file_url）。
+     */
+    suspend fun resolveDirectDownloadUrl(item: FileItem): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(item.pickCode.isNotBlank()) { "缺少文件提取码，无法下载" }
+            val proUrl = fetchOriginalDownloadUrl(item.pickCode, item.fileId)
+            if (!proUrl.isNullOrBlank()) return@runCatching proUrl
+
+            if (item.isVideo) {
+                val info = api.getVideoInfo(item.pickCode)
+                val fallback = info.originFileUrl.ifBlank { info.downloadUrl }
+                if (fallback.isNotBlank()) return@runCatching fallback
+            }
+            error("获取原文件直链失败，请稍后重试或检查登录状态")
         }
     }
 

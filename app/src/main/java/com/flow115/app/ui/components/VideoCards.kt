@@ -25,11 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import com.flow115.app.data.download.MediaDownloadState
 import com.flow115.app.data.model.FileItem
 import com.flow115.app.ui.theme.FlowColors
 
@@ -316,37 +321,126 @@ fun FolderListRow(
 @Composable
 fun NonVideoFileRow(
     item: FileItem,
+    downloadState: MediaDownloadState?,
+    onClick: () -> Unit,
+    onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x88161A28))
-            .border(1.dp, FlowColors.Hairline, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(15.dp))
+            .background(FlowColors.BgCard)
+            .border(1.dp, FlowColors.Hairline, RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.InsertDriveFile,
-            contentDescription = null,
-            tint = FlowColors.TextMuted,
-            modifier = Modifier.size(20.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(FlowColors.BgElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.isImage && item.thumbUrl.isNotBlank()) {
+                SubcomposeAsyncImage(
+                    model = item.thumbUrl,
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    error = {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = FlowColors.Indigo,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                )
+            } else {
+                Icon(
+                    imageVector = if (item.isImage) Icons.Rounded.Image else Icons.AutoMirrored.Rounded.InsertDriveFile,
+                    contentDescription = null,
+                    tint = if (item.isImage) FlowColors.Indigo else FlowColors.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.name,
-                color = FlowColors.TextSecondary,
+                color = FlowColors.TextPrimary,
                 fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (item.formattedSize().isNotEmpty()) {
+            val subInfo = buildString {
+                if (item.ext.isNotBlank()) append(item.ext.uppercase())
+                if (item.formattedSize().isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(item.formattedSize())
+                }
+                when (downloadState) {
+                    is MediaDownloadState.Resolving -> append(" · 解析中...")
+                    is MediaDownloadState.Downloading -> append(" · 下载 ${downloadState.percent}%")
+                    is MediaDownloadState.Completed -> append(" · 已保存")
+                    is MediaDownloadState.Failed -> append(" · 下载失败")
+                    null -> Unit
+                }
+            }
+            if (subInfo.isNotEmpty()) {
                 Text(
-                    text = item.formattedSize(),
-                    color = FlowColors.TextMuted,
-                    fontSize = 11.sp
+                    text = subInfo,
+                    color = when (downloadState) {
+                        is MediaDownloadState.Completed -> FlowColors.Emerald
+                        is MediaDownloadState.Downloading, MediaDownloadState.Resolving -> FlowColors.Cyan
+                        is MediaDownloadState.Failed -> FlowColors.Rose
+                        null -> FlowColors.TextMuted
+                    },
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(FlowColors.BgElevated)
+                .clickable(onClick = onDownloadClick),
+            contentAlignment = Alignment.Center
+        ) {
+            when (downloadState) {
+                MediaDownloadState.Resolving -> CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = FlowColors.Cyan,
+                    strokeWidth = 2.dp
+                )
+
+                is MediaDownloadState.Downloading -> CircularProgressIndicator(
+                    progress = { downloadState.progress.coerceIn(0.05f, 1f) },
+                    modifier = Modifier.size(18.dp),
+                    color = FlowColors.Cyan,
+                    trackColor = Color(0x33FFFFFF),
+                    strokeWidth = 2.dp
+                )
+
+                is MediaDownloadState.Completed -> Icon(
+                    imageVector = Icons.Rounded.DownloadDone,
+                    contentDescription = "已下载",
+                    tint = FlowColors.Emerald,
+                    modifier = Modifier.size(18.dp)
+                )
+
+                else -> Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "下载",
+                    tint = FlowColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
