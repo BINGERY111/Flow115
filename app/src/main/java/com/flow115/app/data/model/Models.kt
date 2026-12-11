@@ -279,6 +279,61 @@ enum class FeedSource {
     SEARCH
 }
 
+enum class LibraryViewMode(val label: String) {
+    GRID("图标"),
+    LIST("列表")
+}
+
+/**
+ * 115 多端独立登录通道：
+ * 电脑端网页/115浏览器占用 web (A1)，手机官方 115 App 占用 android (B1) / ios (D1)。
+ * Flow115 默认使用独立 TV 端 (tv / I1) 或 iPad / 管理端 / 小程序端，实现与电脑、手机官方客户端同时在线不互踢。
+ */
+enum class LoginClientChannel(
+    val app: String,
+    val ssoent: String,
+    val label: String,
+    val shortDesc: String,
+    val supportsPassword: Boolean,
+    val supportsQr: Boolean,
+    val conflictsWithPc: Boolean
+) {
+    TV("tv", "I1", "TV 端", "独立电视端 · 不与电脑/手机冲突", true, true, false),
+    IPAD("ipad", "H1", "iPad 端", "独立平板端 · 不与电脑/手机冲突", true, true, false),
+    QANDROID("qandroid", "M1", "115管理端", "独立管理端 · 不与电脑/手机冲突", true, true, false),
+    ALIPAY_MINI("alipaymini", "R2", "支付宝小程序", "扫码专属独立端 · 零冲突", false, true, false),
+    WECHAT_MINI("wechatmini", "R1", "微信小程序", "扫码专属独立端 · 零冲突", false, true, false),
+    ANDROID("android", "B1", "安卓端", "不踢电脑 · 可能与手机官方115冲突", true, true, false),
+    WEB("web", "A1", "网页端", "会与电脑网页/115浏览器互踢", true, true, true);
+
+    companion object {
+        fun fromAppOrDefault(app: String?): LoginClientChannel =
+            entries.firstOrNull { it.app.equals(app, ignoreCase = true) } ?: TV
+
+        fun detectFromCookie(cookie: String): LoginClientChannel? {
+            if (cookie.isBlank()) return null
+            val uidVal = cookie.split(';')
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("UID=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.trim()
+                .orEmpty()
+            val parts = uidVal.split('_')
+            if (parts.size < 2) return null
+            return when (parts[1].uppercase()) {
+                "I1" -> TV
+                "H1" -> IPAD
+                "M1" -> QANDROID
+                "R2" -> ALIPAY_MINI
+                "R1" -> WECHAT_MINI
+                "B1" -> ANDROID
+                "A1" -> WEB
+                else -> null
+            }
+        }
+    }
+}
+
 data class ResolvedStream(
     val url: String,
     val mode: QualityMode,

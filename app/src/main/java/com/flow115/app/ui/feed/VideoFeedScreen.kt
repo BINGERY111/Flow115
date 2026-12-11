@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Hd
+import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -73,6 +74,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -254,6 +256,8 @@ fun VideoFeedScreen(
                 playbackSpeed = state.playbackSpeed,
                 isFastForwarding = isCurrentPage && state.isLongPressFastForward,
                 autoAdvance = state.autoAdvance,
+                hudAutoHideSec = state.hudAutoHideSec,
+                isQueueDrawerOpen = showQueueDrawer,
                 preferFillScreen = state.preferFillScreen,
                 isLandscape = state.isLandscape,
                 isCleanMode = state.isCleanMode,
@@ -454,6 +458,8 @@ private fun VideoFeedPage(
     playbackSpeed: Float,
     isFastForwarding: Boolean,
     autoAdvance: Boolean,
+    hudAutoHideSec: Int,
+    isQueueDrawerOpen: Boolean,
     preferFillScreen: Boolean,
     isLandscape: Boolean,
     isCleanMode: Boolean,
@@ -496,6 +502,53 @@ private fun VideoFeedPage(
     var gestureStartMs by remember { mutableFloatStateOf(0f) }
     var gestureTargetMs by remember { mutableFloatStateOf(0f) }
 
+    // 沉浸式控件自动隐藏：播放一段时间后淡出所有按钮仅保留纯视频；按屏幕暂停立刻唤出并常显，恢复播放后延时淡出
+    var controlsVisible by remember(pageIndex) { mutableStateOf(true) }
+    var hudInteractionNonce by remember(pageIndex) { mutableIntStateOf(0) }
+    fun bumpHudTimer() {
+        controlsVisible = true
+        hudInteractionNonce += 1
+    }
+
+    LaunchedEffect(isCurrentPage) {
+        if (isCurrentPage) {
+            controlsVisible = true
+            hudInteractionNonce += 1
+        }
+    }
+
+    LaunchedEffect(
+        isCurrentPage,
+        controlsVisible,
+        pageState.isPlaying,
+        pageState.hasFirstFrame,
+        isScrubbing,
+        isGestureSeeking,
+        isQueueDrawerOpen,
+        isCleanMode,
+        hudInteractionNonce,
+        hudAutoHideSec
+    ) {
+        if (!isCurrentPage) return@LaunchedEffect
+        if (!pageState.isPlaying) {
+            controlsVisible = true
+            return@LaunchedEffect
+        }
+        if (pageState.hasFirstFrame &&
+            controlsVisible &&
+            !isCleanMode &&
+            !isScrubbing &&
+            !isGestureSeeking &&
+            !isQueueDrawerOpen &&
+            hudAutoHideSec > 0
+        ) {
+            delay(hudAutoHideSec * 1000L)
+            controlsVisible = false
+        }
+    }
+
+    val showHud = !isCleanMode && controlsVisible
+
     LaunchedEffect(pageState.resumedFromMs, isCurrentPage) {
         if (isCurrentPage && pageState.resumedFromMs > 0L) {
             delay(5000L)
@@ -509,7 +562,11 @@ private fun VideoFeedPage(
             .background(Color.Black)
             .pointerInput(pageIndex) {
                 detectTapGestures(
-                    onTap = { onTogglePlayPause() },
+                    onTap = {
+                        onTogglePlayPause()
+                        controlsVisible = true
+                        hudInteractionNonce += 1
+                    },
                     onDoubleTap = { offset ->
                         starBurstOffset = offset
                         onDoubleTapStar()
@@ -637,20 +694,34 @@ private fun VideoFeedPage(
             )
         }
 
-        // 上下微渐变遮罩，让 HUD 在亮白画面上依然精致清晰
-        if (!isCleanMode) {
+        // 上下微渐变遮罩，跟随 HUD 平滑显隐，隐藏后画面 100% 纯净无遮挡
+        AnimatedVisibility(
+            visible = showHud,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(340)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(120.dp)
-                    .align(Alignment.TopCenter)
                     .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
             )
+        }
+        AnimatedVisibility(
+            visible = showHud,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(340)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(220.dp)
-                    .align(Alignment.BottomCenter)
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
             )
         }
@@ -861,12 +932,18 @@ private fun VideoFeedPage(
             )
         }
 
-        // 顶部导航与画质/横屏栏
-        if (!isCleanMode) {
+        // 顶部导航与画质/横屏栏（播放一段时间后平滑淡出，暂停立即出现）
+        AnimatedVisibility(
+            visible = showHud,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(340)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -916,7 +993,10 @@ private fun VideoFeedPage(
                             color = if (pageState.activeQuality == QualityMode.ORIGINAL) FlowColors.Gold else FlowColors.Cyan,
                             shape = RoundedCornerShape(14.dp)
                         )
-                        .clickable(onClick = onToggleQuality)
+                        .clickable {
+                            bumpHudTimer()
+                            onToggleQuality()
+                        }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -930,7 +1010,10 @@ private fun VideoFeedPage(
                 Spacer(Modifier.width(8.dp))
 
                 IconButton(
-                    onClick = onToggleLandscape,
+                    onClick = {
+                        bumpHudTimer()
+                        onToggleLandscape()
+                    },
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
@@ -944,13 +1027,19 @@ private fun VideoFeedPage(
                     )
                 }
             }
+        }
 
-            // 右侧抖音式悬浮玻璃操作栏
+        // 右侧抖音式悬浮玻璃操作栏（自动延时淡出，暂停立现，交互重置延时）
+        AnimatedVisibility(
+            visible = showHud,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(340)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 12.dp, bottom = 92.dp)
+        ) {
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = 92.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -958,35 +1047,53 @@ private fun VideoFeedPage(
                     icon = if (item.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                     label = if (item.isStarred) "已收藏" else "收藏",
                     tint = if (item.isStarred) FlowColors.Gold else Color.White,
-                    onClick = onToggleStar
+                    onClick = {
+                        bumpHudTimer()
+                        onToggleStar()
+                    }
                 )
                 FeedDownloadButton(
                     downloadState = downloadState,
-                    onClick = onDownloadClick
+                    onClick = {
+                        bumpHudTimer()
+                        onDownloadClick()
+                    }
                 )
                 FeedActionButton(
                     icon = Icons.Rounded.Speed,
                     label = "${playbackSpeed}x",
                     tint = if (playbackSpeed != 1.0f) FlowColors.Cyan else Color.White,
-                    onClick = onCycleSpeed
+                    onClick = {
+                        bumpHudTimer()
+                        onCycleSpeed()
+                    }
                 )
                 FeedActionButton(
                     icon = Icons.Rounded.AspectRatio,
                     label = if (preferFillScreen) "铺满" else "适应",
                     tint = if (preferFillScreen) FlowColors.Cyan else Color.White,
-                    onClick = onToggleFill
+                    onClick = {
+                        bumpHudTimer()
+                        onToggleFill()
+                    }
                 )
                 FeedActionButton(
                     icon = if (autoAdvance) Icons.Rounded.Autorenew else Icons.Rounded.RepeatOne,
                     label = if (autoAdvance) "连播" else "循环",
                     tint = if (autoAdvance) FlowColors.Cyan else Color.White,
-                    onClick = onToggleAutoAdvance
+                    onClick = {
+                        bumpHudTimer()
+                        onToggleAutoAdvance()
+                    }
                 )
                 FeedActionButton(
                     icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
                     label = "选集",
                     tint = Color.White,
-                    onClick = onOpenQueue
+                    onClick = {
+                        bumpHudTimer()
+                        onOpenQueue()
+                    }
                 )
                 FeedActionButton(
                     icon = Icons.Rounded.VisibilityOff,
@@ -995,12 +1102,20 @@ private fun VideoFeedPage(
                     onClick = onToggleCleanMode
                 )
             }
+        }
 
-            // 底部标题 + 可拖动进度条
+        // 底部标题 + 可拖动进度条（自动延时淡出，暂停立现）
+        AnimatedVisibility(
+            visible = showHud,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(340)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomStart)
                     .navigationBarsPadding()
                     .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
             ) {
@@ -1090,6 +1205,7 @@ private fun VideoFeedPage(
                     Slider(
                         value = (displayedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
                         onValueChange = { fraction ->
+                            bumpHudTimer()
                             if (!isScrubbing) {
                                 isScrubbing = true
                                 onSeekStart()
@@ -1099,6 +1215,7 @@ private fun VideoFeedPage(
                         },
                         onValueChangeFinished = {
                             isScrubbing = false
+                            bumpHudTimer()
                             onSeekCommit(scrubPositionMs.toLong())
                         },
                         modifier = Modifier
@@ -1117,10 +1234,15 @@ private fun VideoFeedPage(
                     )
                 }
             }
-        } else {
-            // 清屏模式下右下角留一个极轻透明的退出清屏按钮
+        }
+
+        if (isCleanMode) {
+            // 手动清屏模式下右下角留一个极轻透明的退出清屏按钮
             IconButton(
-                onClick = onToggleCleanMode,
+                onClick = {
+                    onToggleCleanMode()
+                    bumpHudTimer()
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -1146,6 +1268,7 @@ private fun FeedDownloadButton(
     onClick: () -> Unit
 ) {
     val label = when (downloadState) {
+        MediaDownloadState.Queued -> "排队中"
         MediaDownloadState.Resolving -> "解析中"
         is MediaDownloadState.Downloading -> "${downloadState.percent}%"
         is MediaDownloadState.Completed -> "已保存"
@@ -1153,7 +1276,7 @@ private fun FeedDownloadButton(
         null -> "下载"
     }
     val tint = when (downloadState) {
-        MediaDownloadState.Resolving, is MediaDownloadState.Downloading -> FlowColors.Cyan
+        MediaDownloadState.Queued, MediaDownloadState.Resolving, is MediaDownloadState.Downloading -> FlowColors.Cyan
         is MediaDownloadState.Completed -> FlowColors.Emerald
         is MediaDownloadState.Failed -> FlowColors.Rose
         null -> Color.White
@@ -1171,6 +1294,15 @@ private fun FeedDownloadButton(
             contentAlignment = Alignment.Center
         ) {
             when (downloadState) {
+                MediaDownloadState.Queued -> {
+                    Icon(
+                        imageVector = Icons.Rounded.HourglassEmpty,
+                        contentDescription = "排队中",
+                        tint = FlowColors.Cyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
                 MediaDownloadState.Resolving -> {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),

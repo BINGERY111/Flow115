@@ -2,10 +2,13 @@ package com.flow115.app.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.flow115.app.data.download.DownloadTaskRecord
 import com.flow115.app.data.download.MediaDownloadState
 import com.flow115.app.data.download.VideoDownloadManager
 import com.flow115.app.data.model.FeedSource
 import com.flow115.app.data.model.FileItem
+import com.flow115.app.data.model.LibraryViewMode
+import com.flow115.app.data.model.LoginClientChannel
 import com.flow115.app.data.model.PathNode
 import com.flow115.app.data.model.QualityMode
 import com.flow115.app.data.model.SortOption
@@ -38,9 +41,13 @@ data class LibraryUiState(
     val videos: List<FileItem> = emptyList(),
     val otherFiles: List<FileItem> = emptyList(),
     val videoOnly: Boolean = true,
+    val viewMode: LibraryViewMode = LibraryViewMode.GRID,
     val sortOption: SortOption = SortOption.NEWEST,
     val isSearchMode: Boolean = false,
     val searchQuery: String = "",
+    val isBatchMode: Boolean = false,
+    val selectedKeys: Set<String> = emptySet(),
+    val isBatchOperating: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
@@ -48,13 +55,29 @@ data class LibraryUiState(
     val totalCount: Int = 0,
     val nextOffset: Int = 0,
     val profile: UserProfile? = null,
+    val loginChannel: LoginClientChannel = LoginClientChannel.TV,
+    val conflictBannerDismissed: Boolean = false,
     val defaultQuality: QualityMode = QualityMode.INSTANT_M3U8,
     val autoAdvance: Boolean = false,
+    val hudAutoHideSec: Int = SessionStore.DEFAULT_HUD_AUTO_HIDE_SEC,
     val updateManifestUrl: String = "",
-    val downloads: Map<String, MediaDownloadState> = emptyMap()
+    val downloads: Map<String, MediaDownloadState> = emptyMap(),
+    val downloadRecords: List<DownloadTaskRecord> = emptyList()
 ) {
     val hasMore: Boolean
         get() = totalCount > nextOffset && (folders.isNotEmpty() || videos.isNotEmpty() || otherFiles.isNotEmpty())
+
+    val activeDownloadCount: Int
+        get() = downloadRecords.count { it.state.isActive }
+
+    val selectableItems: List<FileItem>
+        get() = if (videoOnly) videos else otherFiles + videos
+
+    val allVisibleSelected: Boolean
+        get() {
+            val all = selectableItems
+            return all.isNotEmpty() && selectedKeys.size >= all.size && all.all { it.uniqueKey in selectedKeys }
+        }
 
     val currentTitle: String
         get() = when {
@@ -87,6 +110,16 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch {
+            sessionStore.loginChannelFlow.collect { channel ->
+                _uiState.update { it.copy(loginChannel = channel) }
+            }
+        }
+        viewModelScope.launch {
+            sessionStore.conflictBannerDismissedFlow.collect { dismissed ->
+                _uiState.update { it.copy(conflictBannerDismissed = dismissed) }
+            }
+        }
+        viewModelScope.launch {
             sessionStore.defaultQualityFlow.collect { mode ->
                 _uiState.update { it.copy(defaultQuality = mode) }
             }
@@ -102,6 +135,16 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch {
+            sessionStore.viewModeFlow.collect { mode ->
+                _uiState.update { it.copy(viewMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            sessionStore.hudAutoHideSecFlow.collect { sec ->
+                _uiState.update { it.copy(hudAutoHideSec = sec) }
+            }
+        }
+        viewModelScope.launch {
             sessionStore.updateManifestUrlFlow.collect { url ->
                 _uiState.update { it.copy(updateManifestUrl = url) }
             }
@@ -109,6 +152,11 @@ class LibraryViewModel(
         viewModelScope.launch {
             videoDownloadManager.tasks.collect { map ->
                 _uiState.update { it.copy(downloads = map) }
+            }
+        }
+        viewModelScope.launch {
+            videoDownloadManager.records.collect { list ->
+                _uiState.update { it.copy(downloadRecords = list) }
             }
         }
         // 监听短视频流里的点赞/星标变更，实时回写到文件库/收藏夹卡片
@@ -137,6 +185,8 @@ class LibraryViewModel(
                 activeTab = tab,
                 isSearchMode = false,
                 searchQuery = "",
+                isBatchMode = false,
+                selectedKeys = emptySet(),
                 errorMessage = null
             )
         }
@@ -159,6 +209,8 @@ class LibraryViewModel(
             it.copy(
                 activeTab = LibraryTab.FILES,
                 isSearchMode = false,
+                isBatchMode = false,
+                selectedKeys = emptySet(),
                 currentCid = targetCid,
                 breadcrumbs = newCrumbs
             )
@@ -174,6 +226,8 @@ class LibraryViewModel(
             it.copy(
                 activeTab = LibraryTab.FILES,
                 isSearchMode = false,
+                isBatchMode = false,
+                selectedKeys = emptySet(),
                 currentCid = trimmed.last().cid,
                 breadcrumbs = trimmed
             )
@@ -183,6 +237,10 @@ class LibraryViewModel(
 
     fun navigateBack(): Boolean {
         val state = _uiState.value
+        if (state.isBatchMode) {
+            exitBatchMode()
+            return true
+        }
         if (state.isSearchMode) {
             closeSearch()
             return true
@@ -194,6 +252,9 @@ class LibraryViewModel(
         return false
     }
 
+    /**
+     * 静默切换「仅视频 / 全部文件」模式（不弹提示，直接生效）
+     */
     fun setVideoOnly(videoOnly: Boolean) {
         if (_uiState.value.videoOnly == videoOnly) return
         _uiState.update { it.copy(videoOnly = videoOnly) }
@@ -204,20 +265,112 @@ class LibraryViewModel(
 
         if (state.activeTab == LibraryTab.FAVORITES || state.isSearchMode) {
             refresh()
-            showToast(if (videoOnly) "已切换：仅看视频" else "已切换：显示全部文件")
-        } else {
-            val otherCount = state.otherFiles.size
-            val msg = if (videoOnly) {
-                if (otherCount > 0) "仅看视频（已隐藏 $otherCount 个非视频文件）" else "仅看视频模式"
-            } else {
-                if (otherCount > 0) "已显示全部文件（含 $otherCount 个其他文件）" else "当前目录暂无其他类型文件"
-            }
-            showToast(msg)
         }
     }
 
-    fun toggleVideoOnly() {
-        setVideoOnly(!_uiState.value.videoOnly)
+    /**
+     * 静默切换图标/列表展示模式（不弹提示，直接生效并持久化）
+     */
+    fun setViewMode(mode: LibraryViewMode) {
+        if (_uiState.value.viewMode == mode) return
+        _uiState.update { it.copy(viewMode = mode) }
+        viewModelScope.launch { sessionStore.setViewMode(mode) }
+    }
+
+    fun toggleViewMode() {
+        val next = if (_uiState.value.viewMode == LibraryViewMode.GRID) {
+            LibraryViewMode.LIST
+        } else {
+            LibraryViewMode.GRID
+        }
+        setViewMode(next)
+    }
+
+    fun enterBatchMode(initialItem: FileItem? = null) {
+        val keys = if (initialItem != null && !initialItem.isFolder) {
+            setOf(initialItem.uniqueKey)
+        } else {
+            emptySet()
+        }
+        _uiState.update { it.copy(isBatchMode = true, selectedKeys = keys) }
+    }
+
+    fun exitBatchMode() {
+        _uiState.update { it.copy(isBatchMode = false, selectedKeys = emptySet()) }
+    }
+
+    fun toggleSelectItem(item: FileItem) {
+        if (item.isFolder) return
+        val key = item.uniqueKey
+        _uiState.update { state ->
+            val next = if (key in state.selectedKeys) state.selectedKeys - key else state.selectedKeys + key
+            state.copy(selectedKeys = next)
+        }
+    }
+
+    fun toggleSelectAllVisible() {
+        _uiState.update { state ->
+            val visible = state.selectableItems
+            val next = if (state.allVisibleSelected) {
+                emptySet()
+            } else {
+                visible.mapTo(LinkedHashSet()) { it.uniqueKey }
+            }
+            state.copy(selectedKeys = next)
+        }
+    }
+
+    fun batchDownloadSelected() {
+        val state = _uiState.value
+        val selectedItems = state.selectableItems.filter { it.uniqueKey in state.selectedKeys }
+        if (selectedItems.isEmpty()) return
+        val count = videoDownloadManager.enqueueBatch(selectedItems)
+        exitBatchMode()
+        showToast(
+            if (count > 0) "已加入后台下载队列：$count 个文件" else "所选文件已在下载中或已保存"
+        )
+    }
+
+    fun batchStarSelected(targetStar: Boolean) {
+        val state = _uiState.value
+        if (state.isBatchOperating) return
+        val selectedItems = state.selectableItems.filter {
+            it.uniqueKey in state.selectedKeys && it.fileId.isNotBlank()
+        }
+        if (selectedItems.isEmpty()) return
+
+        val fileIds = selectedItems.map { it.fileId }
+        val fileIdSet = fileIds.toHashSet()
+        _uiState.update { it.copy(isBatchOperating = true) }
+
+        viewModelScope.launch {
+            val succeededIds = repository.batchToggleStar(fileIds, targetStar)
+            if (succeededIds.isNotEmpty()) {
+                for (i in rawItems.indices) {
+                    val item = rawItems[i]
+                    if (item.fileId in succeededIds) {
+                        rawItems[i] = item.copy(rawStar = if (targetStar) 1 else 0)
+                    }
+                }
+                succeededIds.forEach { id -> playQueueHolder.notifyStarChanged(id, targetStar) }
+                publishPartitionedItems()
+            }
+            _uiState.update {
+                it.copy(
+                    isBatchOperating = false,
+                    isBatchMode = false,
+                    selectedKeys = emptySet()
+                )
+            }
+            val msg = when {
+                succeededIds.isEmpty() -> "批量操作失败，请稍后重试"
+                succeededIds.size == fileIdSet.size ->
+                    if (targetStar) "已批量收藏 ${succeededIds.size} 项至 115 收藏夹" else "已批量取消收藏 ${succeededIds.size} 项"
+                else ->
+                    if (targetStar) "已收藏 ${succeededIds.size}/${fileIdSet.size} 项" else "已取消收藏 ${succeededIds.size}/${fileIdSet.size} 项"
+            }
+            showToast(msg)
+        }
     }
 
     fun downloadFile(item: FileItem) {
@@ -225,21 +378,38 @@ class LibraryViewModel(
         showToast(msg)
     }
 
+    fun cancelDownload(key: String) {
+        videoDownloadManager.cancelDownload(key)
+    }
+
+    fun retryDownload(key: String) {
+        videoDownloadManager.retryDownload(key)
+    }
+
+    fun cancelAllDownloads() {
+        videoDownloadManager.cancelAllActive()
+        showToast("已取消所有进行中的下载")
+    }
+
+    fun clearFinishedDownloads() {
+        videoDownloadManager.clearFinished()
+    }
+
+    /**
+     * 静默切换排序方式（不弹提示，立即本地重排 + 同步 115 云端排序）
+     */
     fun selectSort(sort: SortOption) {
         if (_uiState.value.sortOption == sort) return
         _uiState.update { it.copy(sortOption = sort) }
 
         val state = _uiState.value
-        // 立即对当前已加载内容本地重排并回顶，保证点击后立刻有反馈
         publishPartitionedItems()
         _scrollToTopEvents.tryEmit(Unit)
 
         if (sort == SortOption.DURATION_DESC || state.isSearchMode) {
-            showToast("已按「${sort.label}」排序")
             return
         }
 
-        // 云端排序：先 POST files/order 告知 115 服务端切换目录排序，再重新拉取首页数据
         viewModelScope.launch {
             val targetCid = if (state.activeTab == LibraryTab.FAVORITES) "0" else state.currentCid
             repository.applyCloudSortOrder(targetCid, sort)
@@ -247,12 +417,11 @@ class LibraryViewModel(
             rawItems.clear()
             fetchPage(offset = 0, append = false)
             _scrollToTopEvents.tryEmit(Unit)
-            showToast("已按「${sort.label}」排序")
         }
     }
 
     fun openSearch() {
-        _uiState.update { it.copy(isSearchMode = true) }
+        _uiState.update { it.copy(isSearchMode = true, isBatchMode = false, selectedKeys = emptySet()) }
     }
 
     fun onSearchQueryChange(query: String) {
@@ -266,7 +435,7 @@ class LibraryViewModel(
     }
 
     fun closeSearch() {
-        _uiState.update { it.copy(isSearchMode = false, searchQuery = "") }
+        _uiState.update { it.copy(isSearchMode = false, searchQuery = "", isBatchMode = false, selectedKeys = emptySet()) }
         refresh()
     }
 
@@ -362,7 +531,6 @@ class LibraryViewModel(
     fun toggleStar(item: FileItem) {
         if (item.fileId.isBlank()) return
         val targetStar = !item.isStarred
-        // 乐观更新 UI
         val idx = rawItems.indexOfFirst { it.fileId == item.fileId }
         if (idx >= 0) {
             rawItems[idx] = rawItems[idx].copy(rawStar = if (targetStar) 1 else 0)
@@ -372,10 +540,8 @@ class LibraryViewModel(
             repository.toggleStar(item.fileId, targetStar)
                 .onSuccess {
                     playQueueHolder.notifyStarChanged(item.fileId, targetStar)
-                    showToast(if (targetStar) "已加入 115 收藏夹" else "已移出 115 收藏夹")
                 }
                 .onFailure { err ->
-                    // 回滚
                     if (idx >= 0 && idx < rawItems.size) {
                         rawItems[idx] = rawItems[idx].copy(rawStar = if (!targetStar) 1 else 0)
                         publishPartitionedItems()
@@ -420,6 +586,14 @@ class LibraryViewModel(
 
     fun setAutoAdvance(enabled: Boolean) {
         viewModelScope.launch { sessionStore.setAutoAdvance(enabled) }
+    }
+
+    fun setHudAutoHideSec(seconds: Int) {
+        viewModelScope.launch { sessionStore.setHudAutoHideSec(seconds) }
+    }
+
+    fun dismissConflictBanner() {
+        viewModelScope.launch { sessionStore.setConflictBannerDismissed(true) }
     }
 
     fun setUpdateManifestUrl(url: String) {

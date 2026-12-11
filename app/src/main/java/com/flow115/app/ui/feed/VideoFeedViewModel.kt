@@ -53,6 +53,7 @@ data class VideoFeedUiState(
     val playbackSpeed: Float = 1.0f,
     val isLongPressFastForward: Boolean = false,
     val autoAdvance: Boolean = false,
+    val hudAutoHideSec: Int = SessionStore.DEFAULT_HUD_AUTO_HIDE_SEC,
     val preferFillScreen: Boolean = false,
     val isLandscape: Boolean = false,
     val isCleanMode: Boolean = false,
@@ -148,6 +149,11 @@ class VideoFeedViewModel(
         viewModelScope.launch {
             videoDownloadManager.tasks.collect { map ->
                 _uiState.update { it.copy(downloads = map) }
+            }
+        }
+        viewModelScope.launch {
+            sessionStore.hudAutoHideSecFlow.collect { sec ->
+                _uiState.update { it.copy(hudAutoHideSec = sec) }
             }
         }
 
@@ -353,7 +359,6 @@ class VideoFeedViewModel(
         val next = speeds[(speeds.indexOf(cur) + 1) % speeds.size]
         _uiState.update { it.copy(playbackSpeed = next) }
         playerPool.setPlaybackSpeed(next)
-        showToast("播放速度 ${next}x")
     }
 
     fun setLongPressFastForward(active: Boolean) {
@@ -367,13 +372,11 @@ class VideoFeedViewModel(
         _uiState.update { it.copy(autoAdvance = next) }
         playerPool.setAutoAdvance(next)
         viewModelScope.launch { sessionStore.setAutoAdvance(next) }
-        showToast(if (next) "已开启：播完自动滑向下一个" else "已开启：单集循环播放")
     }
 
     fun toggleFillScreen() {
         val next = !_uiState.value.preferFillScreen
         _uiState.update { it.copy(preferFillScreen = next) }
-        showToast(if (next) "画面：全屏铺满" else "画面：智能适应")
     }
 
     fun toggleCleanMode() {
@@ -426,9 +429,6 @@ class VideoFeedViewModel(
         playQueueHolder.notifyStarChanged(item.fileId, targetStar)
         viewModelScope.launch {
             repository.toggleStar(item.fileId, targetStar)
-                .onSuccess {
-                    showToast(if (targetStar) "已收藏到 115 原版收藏夹" else "已取消 115 收藏")
-                }
                 .onFailure { err ->
                     playQueueHolder.notifyStarChanged(item.fileId, !targetStar)
                     showToast(err.message ?: "收藏同步失败")

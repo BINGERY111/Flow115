@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -37,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 sealed interface MediaDownloadState {
+    data object Queued : MediaDownloadState
     data object Resolving : MediaDownloadState
     data class Downloading(
         val downloadedBytes: Long,
@@ -51,10 +54,21 @@ sealed interface MediaDownloadState {
 
     data class Completed(val locationHint: String) : MediaDownloadState
     data class Failed(val message: String) : MediaDownloadState
+
+    val isActive: Boolean
+        get() = this is Queued || this is Resolving || this is Downloading
 }
+
+data class DownloadTaskRecord(
+    val key: String,
+    val item: FileItem,
+    val state: MediaDownloadState,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
 
 /**
  * 后台常驻 115 原画视频/文件下载管理器：
+ * - 支持单条下载与主界面多选批量下载，内置最大 2 路并发队列限流防 115 频控；
  * - 切到下一个视频或退出播放页后依然持续在后台下载；
  * - Android 10+ 通过 MediaStore 写入 Movies/Flow115（视频自动进入相册）或 Download/Flow115（其他文件），免存储权限弹窗；
  * - 同步在系统通知栏实时更新下载进度与网速。
@@ -66,10 +80,15 @@ class VideoDownloadManager(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val concurrencyLimit = Semaphore(permits = MAX_CONCURRENT_DOWNLOADS)
 
     private val _tasks = MutableStateFlow<Map<String, MediaDownloadState>>(emptyMap())
     val tasks: StateFlow<Map<String, MediaDownloadState>> = _tasks.asStateFlow()
 
+    private val _records = MutableStateFlow<List<DownloadTaskRecord>>(emptyList())
+    val records: StateFlow<List<DownloadTaskRecord>> = _records.asStateFlow()
+
+    private val recordMap = ConcurrentHashMap<String, DownloadTaskRecord>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     init {
@@ -77,105 +96,155 @@ class VideoDownloadManager(
     }
 
     fun startOrToggleDownload(item: FileItem): String {
-        val key = item.pickCode.ifBlank { item.uniqueKey }
+        val key = taskKeyOf(item)
         val current = _tasks.value[key]
-        if (current is MediaDownloadState.Resolving || current is MediaDownloadState.Downloading) {
+        if (current != null && current.isActive) {
             cancelDownload(key)
             return "已取消下载：${item.name}"
         }
         if (current is MediaDownloadState.Completed) {
             return "已保存至 ${current.locationHint}"
         }
+        enqueueInternal(item, key)
+        return "已加入后台下载：${item.name}"
+    }
 
-        val notifId = 22000 + (abs(key.hashCode()) % 10000)
-        updateTask(key, MediaDownloadState.Resolving)
-        notifyProgress(notifId, item.name, "正在解析 115 原画直链...", -1, ongoing = true)
+    fun enqueueBatch(items: List<FileItem>): Int {
+        var added = 0
+        for (item in items) {
+            if (item.isFolder || item.pickCode.isBlank()) continue
+            val key = taskKeyOf(item)
+            val existing = _tasks.value[key]
+            if (existing != null && (existing.isActive || existing is MediaDownloadState.Completed)) {
+                continue
+            }
+            enqueueInternal(item, key)
+            added++
+        }
+        return added
+    }
+
+    fun retryDownload(key: String) {
+        val item = recordMap[key]?.item ?: return
+        enqueueInternal(item, key)
+    }
+
+    fun cancelDownload(key: String) {
+        activeJobs.remove(key)?.cancel()
+        removeTask(key)
+        cancelNotification(notifIdFor(key))
+    }
+
+    fun cancelAllActive() {
+        val activeKeys = recordMap.values.filter { it.state.isActive }.map { it.key }
+        activeKeys.forEach { cancelDownload(it) }
+    }
+
+    fun clearFinished() {
+        val finishedKeys = recordMap.values
+            .filter { it.state is MediaDownloadState.Completed || it.state is MediaDownloadState.Failed }
+            .map { it.key }
+        finishedKeys.forEach { key ->
+            recordMap.remove(key)
+            _tasks.update { it - key }
+        }
+        publishRecords()
+    }
+
+    private fun enqueueInternal(item: FileItem, key: String) {
+        val notifId = notifIdFor(key)
+        updateTask(key, item, MediaDownloadState.Queued)
 
         val job = scope.launch {
             var pendingUri: Uri? = null
             var legacyFile: File? = null
             try {
-                val url = repository.resolveDirectDownloadUrl(item).getOrThrow()
-                val mime = item.guessMimeType()
-                val safeName = sanitizeFileName(item.name.ifBlank { "Flow115_${item.pickCode}.mp4" })
+                concurrencyLimit.withPermit {
+                    updateTask(key, item, MediaDownloadState.Resolving)
+                    notifyProgress(notifId, item.name, "正在解析 115 原画直链...", -1, ongoing = true)
 
-                val req = Request.Builder()
-                    .url(url)
-                    .get()
-                    .build()
+                    val url = repository.resolveDirectDownloadUrl(item).getOrThrow()
+                    val mime = item.guessMimeType()
+                    val safeName = sanitizeFileName(item.name.ifBlank { "Flow115_${item.pickCode}.mp4" })
 
-                networkClient.mediaOkHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("下载失败 (HTTP ${resp.code})")
-                    val body = resp.body ?: error("未收到文件数据流")
-                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
+                    val req = Request.Builder()
+                        .url(url)
+                        .get()
+                        .build()
 
-                    val target = openOutputTarget(safeName, mime, item.isVideo)
-                    pendingUri = target.mediaStoreUri
-                    legacyFile = target.legacyFile
+                    networkClient.mediaOkHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("下载失败 (HTTP ${resp.code})")
+                        val body = resp.body ?: error("未收到文件数据流")
+                        val totalBytes = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
 
-                    updateTask(key, MediaDownloadState.Downloading(0L, totalBytes, 0L))
+                        val target = openOutputTarget(safeName, mime, item.isVideo)
+                        pendingUri = target.mediaStoreUri
+                        legacyFile = target.legacyFile
 
-                    body.byteStream().use { input ->
-                        target.stream.use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            var downloaded = 0L
-                            var lastUiMs = System.currentTimeMillis()
-                            var lastNotifMs = lastUiMs
-                            var lastBytes = 0L
+                        updateTask(key, item, MediaDownloadState.Downloading(0L, totalBytes, 0L))
 
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
+                        body.byteStream().use { input ->
+                            target.stream.use { output ->
+                                val buffer = ByteArray(32 * 1024)
+                                var downloaded = 0L
+                                var lastUiMs = System.currentTimeMillis()
+                                var lastNotifMs = lastUiMs
+                                var lastBytes = 0L
 
-                                val now = System.currentTimeMillis()
-                                val elapsed = now - lastUiMs
-                                if (elapsed >= 180L) {
-                                    val speed = ((downloaded - lastBytes) * 1000L) / elapsed.coerceAtLeast(1L)
-                                    val state = MediaDownloadState.Downloading(
-                                        downloadedBytes = downloaded,
-                                        totalBytes = totalBytes.coerceAtLeast(downloaded),
-                                        speedBytesPerSec = speed
-                                    )
-                                    updateTask(key, state)
-                                    lastUiMs = now
-                                    lastBytes = downloaded
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
 
-                                    if (now - lastNotifMs >= 600L) {
-                                        val detail = buildString {
-                                            append("${state.percent}% · ${formatFileBytes(downloaded)}")
-                                            if (state.totalBytes > 0L) append(" / ${formatFileBytes(state.totalBytes)}")
-                                            val spd = formatTransferSpeed(speed)
-                                            if (spd.isNotEmpty()) append(" · $spd")
+                                    val now = System.currentTimeMillis()
+                                    val elapsed = now - lastUiMs
+                                    if (elapsed >= 180L) {
+                                        val speed = ((downloaded - lastBytes) * 1000L) / elapsed.coerceAtLeast(1L)
+                                        val state = MediaDownloadState.Downloading(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes.coerceAtLeast(downloaded),
+                                            speedBytesPerSec = speed
+                                        )
+                                        updateTask(key, item, state)
+                                        lastUiMs = now
+                                        lastBytes = downloaded
+
+                                        if (now - lastNotifMs >= 600L) {
+                                            val detail = buildString {
+                                                append("${state.percent}% · ${formatFileBytes(downloaded)}")
+                                                if (state.totalBytes > 0L) append(" / ${formatFileBytes(state.totalBytes)}")
+                                                val spd = formatTransferSpeed(speed)
+                                                if (spd.isNotEmpty()) append(" · $spd")
+                                            }
+                                            notifyProgress(notifId, safeName, detail, state.percent, ongoing = true)
+                                            lastNotifMs = now
                                         }
-                                        notifyProgress(notifId, safeName, detail, state.percent, ongoing = true)
-                                        lastNotifMs = now
                                     }
                                 }
+                                output.flush()
                             }
-                            output.flush()
                         }
-                    }
 
-                    if (pendingUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val doneValues = ContentValues().apply {
-                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        if (pendingUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val doneValues = ContentValues().apply {
+                                put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            }
+                            appContext.contentResolver.update(pendingUri!!, doneValues, null, null)
+                            pendingUri = null
                         }
-                        appContext.contentResolver.update(pendingUri!!, doneValues, null, null)
-                        pendingUri = null
-                    }
-                    if (legacyFile != null) {
-                        MediaScannerConnection.scanFile(
-                            appContext,
-                            arrayOf(legacyFile!!.absolutePath),
-                            arrayOf(mime),
-                            null
-                        )
-                    }
+                        if (legacyFile != null) {
+                            MediaScannerConnection.scanFile(
+                                appContext,
+                                arrayOf(legacyFile!!.absolutePath),
+                                arrayOf(mime),
+                                null
+                            )
+                        }
 
-                    updateTask(key, MediaDownloadState.Completed(target.locationHint))
-                    notifyCompleted(notifId, safeName, target.locationHint)
+                        updateTask(key, item, MediaDownloadState.Completed(target.locationHint))
+                        notifyCompleted(notifId, safeName, target.locationHint)
+                    }
                 }
             } catch (ce: CancellationException) {
                 cleanupIncomplete(pendingUri, legacyFile)
@@ -185,19 +254,18 @@ class VideoDownloadManager(
             } catch (e: Exception) {
                 cleanupIncomplete(pendingUri, legacyFile)
                 val msg = e.message ?: "下载失败"
-                updateTask(key, MediaDownloadState.Failed(msg))
+                updateTask(key, item, MediaDownloadState.Failed(msg))
                 notifyFailed(notifId, item.name, msg)
             } finally {
                 activeJobs.remove(key)
             }
         }
         activeJobs[key] = job
-        return "开始后台下载原画：${item.name}"
     }
 
-    fun cancelDownload(pickCode: String) {
-        activeJobs.remove(pickCode)?.cancel()
-    }
+    private fun taskKeyOf(item: FileItem): String = item.pickCode.ifBlank { item.uniqueKey }
+
+    private fun notifIdFor(key: String): Int = 22000 + (abs(key.hashCode()) % 10000)
 
     private data class OutputTarget(
         val stream: OutputStream,
@@ -262,12 +330,31 @@ class VideoDownloadManager(
         }
     }
 
-    private fun updateTask(key: String, state: MediaDownloadState) {
+    private fun updateTask(key: String, item: FileItem, state: MediaDownloadState) {
+        recordMap[key] = DownloadTaskRecord(key, item, state, System.currentTimeMillis())
         _tasks.update { it + (key to state) }
+        publishRecords()
     }
 
     private fun removeTask(key: String) {
+        recordMap.remove(key)
         _tasks.update { it - key }
+        publishRecords()
+    }
+
+    private fun publishRecords() {
+        val sorted = recordMap.values.sortedWith(
+            compareBy<DownloadTaskRecord> {
+                when (it.state) {
+                    is MediaDownloadState.Downloading -> 0
+                    MediaDownloadState.Resolving -> 1
+                    MediaDownloadState.Queued -> 2
+                    is MediaDownloadState.Failed -> 3
+                    is MediaDownloadState.Completed -> 4
+                }
+            }.thenByDescending { it.updatedAtMs }
+        )
+        _records.value = sorted
     }
 
     private fun ensureNotificationChannel() {
@@ -339,6 +426,7 @@ class VideoDownloadManager(
 
     companion object {
         private const val CHANNEL_ID = "flow115_media_downloads"
+        private const val MAX_CONCURRENT_DOWNLOADS = 2
 
         fun sanitizeFileName(raw: String): String {
             return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "Flow115_video.mp4" }

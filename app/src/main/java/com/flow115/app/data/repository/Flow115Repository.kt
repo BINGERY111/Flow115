@@ -2,6 +2,7 @@ package com.flow115.app.data.repository
 
 import com.flow115.app.data.model.FileItem
 import com.flow115.app.data.model.FilesResponse
+import com.flow115.app.data.model.LoginClientChannel
 import com.flow115.app.data.model.NavResponse
 import com.flow115.app.data.model.QualityMode
 import com.flow115.app.data.model.ResolvedStream
@@ -15,6 +16,9 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Request
@@ -35,7 +39,10 @@ class Flow115Repository(
     // 内存缓存直链，避免上下滑动来回翻看时重复请求 115 接口触发频控
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
 
-    suspend fun verifyAndSaveCookie(cookie: String): Result<UserProfile> = withContext(Dispatchers.IO) {
+    suspend fun verifyAndSaveCookie(
+        cookie: String,
+        preferredChannel: LoginClientChannel? = null
+    ): Result<UserProfile> = withContext(Dispatchers.IO) {
         runCatching {
             val cleaned = cookie.trim()
             require(cleaned.isNotEmpty()) { "Cookie 不能为空" }
@@ -54,7 +61,7 @@ class Flow115Repository(
                 val nav = gson.fromJson(body, NavResponse::class.java)
                 val profile = nav?.data ?: error("Cookie 无效或已过期，请重新登录")
                 if (profile.userId.isBlank()) error("未能获取账号信息，请检查登录状态")
-                sessionStore.saveSession(cleaned, profile)
+                sessionStore.saveSession(cleaned, profile, preferredChannel)
                 profile
             }
         }
@@ -167,6 +174,29 @@ class Flow115Repository(
             if (!resp.state) error(resp.error.ifBlank { "收藏状态同步失败" })
             targetStar
         }
+    }
+
+    /**
+     * 批量收藏/取消收藏到 115 原版星标（分批并发 4 条，兼顾速度与频控安全）。
+     * 返回实际成功同步的文件 ID 集合。
+     */
+    suspend fun batchToggleStar(fileIds: List<String>, targetStar: Boolean): Set<String> = withContext(Dispatchers.IO) {
+        val validIds = fileIds.filter { it.isNotBlank() }.distinct()
+        if (validIds.isEmpty()) return@withContext emptySet()
+        val starFlag = if (targetStar) "1" else "0"
+        val succeeded = LinkedHashSet<String>()
+        validIds.chunked(4).forEach { batch ->
+            coroutineScope {
+                val results = batch.map { id ->
+                    async {
+                        val ok = runCatching { api.setStar(id, starFlag).state }.getOrDefault(false)
+                        if (ok) id else null
+                    }
+                }.awaitAll()
+                results.filterNotNullTo(succeeded)
+            }
+        }
+        succeeded
     }
 
     /**

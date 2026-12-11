@@ -1,6 +1,10 @@
 package com.flow115.app
 
+import com.flow115.app.data.download.MediaDownloadState
+import com.flow115.app.data.download.VideoDownloadManager
 import com.flow115.app.data.model.FileItem
+import com.flow115.app.data.model.LibraryViewMode
+import com.flow115.app.data.model.LoginClientChannel
 import com.flow115.app.data.model.SortOption
 import com.flow115.app.data.model.VideoInfoResponse
 import com.flow115.app.data.model.sortFileItems
@@ -88,5 +92,33 @@ class VideoModelTest {
         assertEquals("image/jpeg", photo.guessMimeType())
         assertEquals("video/x-matroska", mkv.guessMimeType())
         assertEquals("application/zip", zip.guessMimeType())
+    }
+
+    @Test
+    fun loginClientChannelDetectsIndependentAndLegacySessionsFromCookie() {
+        assertEquals(LoginClientChannel.TV, LoginClientChannel.detectFromCookie("UID=123456_I1_1710000000; CID=abc; SEID=xyz"))
+        assertEquals(LoginClientChannel.IPAD, LoginClientChannel.detectFromCookie("CID=abc; UID=123456_H1_1710000000"))
+        assertEquals(LoginClientChannel.ALIPAY_MINI, LoginClientChannel.detectFromCookie("UID=123456_R2_1710000000"))
+        assertEquals(LoginClientChannel.WECHAT_MINI, LoginClientChannel.detectFromCookie("UID=123456_R1_1710000000"))
+        assertEquals(LoginClientChannel.QANDROID, LoginClientChannel.detectFromCookie("UID=123456_M1_1710000000"))
+        assertEquals(LoginClientChannel.WEB, LoginClientChannel.detectFromCookie("UID=123456_A1_1710000000"))
+
+        assertFalse(LoginClientChannel.TV.conflictsWithPc)
+        assertFalse(LoginClientChannel.ALIPAY_MINI.conflictsWithPc)
+        assertTrue(LoginClientChannel.WEB.conflictsWithPc)
+        assertEquals(LoginClientChannel.TV, LoginClientChannel.fromAppOrDefault("unknown_app"))
+    }
+
+    @Test
+    fun downloadQueueStateAndFileNameSanitizerBehaveSafely() {
+        assertTrue(MediaDownloadState.Queued.isActive)
+        assertTrue(MediaDownloadState.Resolving.isActive)
+        assertTrue(MediaDownloadState.Downloading(50L, 100L, 10L).isActive)
+        assertFalse(MediaDownloadState.Completed("相册 Movies/Flow115").isActive)
+        assertFalse(MediaDownloadState.Failed("timeout").isActive)
+        assertEquals(50, MediaDownloadState.Downloading(50L, 100L, 10L).percent)
+
+        assertEquals("a_b_c.mp4", VideoDownloadManager.sanitizeFileName("a/b:c.mp4"))
+        assertEquals(listOf(LibraryViewMode.GRID, LibraryViewMode.LIST), LibraryViewMode.entries)
     }
 }

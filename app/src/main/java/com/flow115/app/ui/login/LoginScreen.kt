@@ -1,11 +1,15 @@
 package com.flow115.app.ui.login
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,9 +28,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -35,11 +44,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,27 +61,55 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.flow115.app.data.model.LoginClientChannel
 import com.flow115.app.ui.components.CaptchaChallengeDialog
 import com.flow115.app.ui.components.TwoFactorDialog
 import com.flow115.app.ui.components.WebLoginDialog
 import com.flow115.app.ui.theme.FlowColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginScreen(
     viewModel: LoginViewModel,
     onLoginSuccess: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var passwordVisible by remember { mutableStateOf(false) }
     var cookieDraft by remember { mutableStateOf("") }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.stopQrPolling() }
+    }
+
+    val passwordChannels = remember {
+        listOf(
+            LoginClientChannel.TV,
+            LoginClientChannel.IPAD,
+            LoginClientChannel.QANDROID,
+            LoginClientChannel.WEB
+        )
+    }
+    val qrChannels = remember {
+        listOf(
+            LoginClientChannel.TV,
+            LoginClientChannel.ALIPAY_MINI,
+            LoginClientChannel.WECHAT_MINI,
+            LoginClientChannel.IPAD,
+            LoginClientChannel.QANDROID
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -107,44 +146,44 @@ fun LoginScreen(
                 .statusBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 32.dp),
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 品牌徽章
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .size(70.dp)
+                    .clip(RoundedCornerShape(22.dp))
                     .background(FlowColors.BrandDiagonal)
-                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(24.dp)),
+                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(22.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = null,
                     tint = Color(0xFF061321),
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(40.dp)
                 )
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             Text(
                 text = "Flow115",
                 color = FlowColors.TextPrimary,
-                fontSize = 30.sp,
+                fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = "极速秒开 · 文件夹与收藏夹沉浸上下滑",
+                text = "极速秒开 · 独立通道与电脑/手机同时在线",
                 color = FlowColors.TextSecondary,
                 fontSize = 13.sp
             )
 
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(24.dp))
 
             // 磨砂玻璃登录卡片
             Column(
@@ -153,71 +192,308 @@ fun LoginScreen(
                     .clip(RoundedCornerShape(26.dp))
                     .background(FlowColors.GlassBg)
                     .border(1.dp, FlowColors.GlassBorder, RoundedCornerShape(26.dp))
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "登录你的 115 账号",
-                    color = FlowColors.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                val fieldColors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = FlowColors.Cyan,
-                    unfocusedBorderColor = FlowColors.GlassBorder,
-                    focusedContainerColor = Color(0x660B0E17),
-                    unfocusedContainerColor = Color(0x440B0E17),
-                    focusedTextColor = FlowColors.TextPrimary,
-                    unfocusedTextColor = FlowColors.TextPrimary,
-                    focusedLeadingIconColor = FlowColors.Cyan,
-                    unfocusedLeadingIconColor = FlowColors.TextSecondary,
-                    focusedLabelColor = FlowColors.Cyan,
-                    unfocusedLabelColor = FlowColors.TextSecondary
-                )
-
-                OutlinedTextField(
-                    value = state.account,
-                    onValueChange = viewModel::onAccountChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("手机号 / 账号") },
-                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Next
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors
-                )
-
-                OutlinedTextField(
-                    value = state.password,
-                    onValueChange = viewModel::onPasswordChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("密码") },
-                    leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "切换可见",
-                                tint = FlowColors.TextSecondary
+                // 双模式切换：账号密码 | 扫码防互踢
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x660B0E17))
+                        .border(1.dp, FlowColors.Hairline, RoundedCornerShape(14.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LoginMode.entries.forEach { mode ->
+                        val active = state.loginMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (active) Color(0x3338BDF8) else Color.Transparent)
+                                .clickable { viewModel.selectLoginMode(mode, onLoginSuccess) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (active) FlowColors.Cyan else FlowColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                             )
                         }
-                    },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { viewModel.submitLogin(onLoginSuccess) }
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors
-                )
+                    }
+                }
+
+                // 独立设备通道选择（解决电脑 115 与手机 115 互踢冲突）
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = if (state.selectedChannel.conflictsWithPc) FlowColors.Gold else FlowColors.Emerald,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "登录设备通道（防电脑互踢）",
+                            color = FlowColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    val channels = if (state.loginMode == LoginMode.PASSWORD) passwordChannels else qrChannels
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        channels.forEach { channel ->
+                            val selected = state.selectedChannel == channel
+                            val accent = if (channel.conflictsWithPc) FlowColors.Gold else FlowColors.Cyan
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) accent.copy(alpha = 0.2f) else Color(0x440B0E17))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) accent else FlowColors.Hairline,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { viewModel.selectChannel(channel) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (channel == LoginClientChannel.TV) "${channel.label} · 推荐" else channel.label,
+                                    color = if (selected) accent else FlowColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = state.selectedChannel.shortDesc,
+                        color = if (state.selectedChannel.conflictsWithPc) FlowColors.Gold else FlowColors.Emerald,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (state.loginMode == LoginMode.PASSWORD) {
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = FlowColors.Cyan,
+                        unfocusedBorderColor = FlowColors.GlassBorder,
+                        focusedContainerColor = Color(0x660B0E17),
+                        unfocusedContainerColor = Color(0x440B0E17),
+                        focusedTextColor = FlowColors.TextPrimary,
+                        unfocusedTextColor = FlowColors.TextPrimary,
+                        focusedLeadingIconColor = FlowColors.Cyan,
+                        unfocusedLeadingIconColor = FlowColors.TextSecondary,
+                        focusedLabelColor = FlowColors.Cyan,
+                        unfocusedLabelColor = FlowColors.TextSecondary
+                    )
+
+                    OutlinedTextField(
+                        value = state.account,
+                        onValueChange = viewModel::onAccountChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("手机号 / 账号") },
+                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors
+                    )
+
+                    OutlinedTextField(
+                        value = state.password,
+                        onValueChange = viewModel::onPasswordChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("密码") },
+                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "切换可见",
+                                    tint = FlowColors.TextSecondary
+                                )
+                            }
+                        },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { viewModel.submitLogin(onLoginSuccess) }
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors
+                    )
+
+                    // 渐变主按钮
+                    Button(
+                        onClick = { viewModel.submitLogin(onLoginSuccess) },
+                        enabled = !state.isLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(FlowColors.BrandGradient, RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (state.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    color = Color(0xFF04131E),
+                                    strokeWidth = 2.5.dp
+                                )
+                            } else {
+                                Text(
+                                    text = "以「${state.selectedChannel.label}」登录",
+                                    color = Color(0xFF04131E),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 扫码独立通道登录视图
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(196.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.White)
+                                .clickable(enabled = state.qrExpired || state.qrBitmap == null) {
+                                    viewModel.startQrLogin(onLoginSuccess)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                state.qrLoading || state.isLoading -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(30.dp),
+                                        color = Color(0xFF0B0F1A),
+                                        strokeWidth = 3.dp
+                                    )
+                                }
+
+                                state.qrBitmap != null -> {
+                                    val img = remember(state.qrBitmap) { state.qrBitmap!!.asImageBitmap() }
+                                    Image(
+                                        bitmap = img,
+                                        contentDescription = "115 登录二维码",
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(10.dp)
+                                    )
+                                    if (state.qrExpired) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xCC0A0D16)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = "刷新",
+                                                    tint = FlowColors.Cyan,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                                Spacer(Modifier.height(4.dp))
+                                                Text("点击刷新二维码", color = Color.White, fontSize = 12.sp)
+                                            }
+                                        }
+                                    } else if (state.qrScanned) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xCC0A0D16)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = FlowColors.Emerald,
+                                                    modifier = Modifier.size(34.dp)
+                                                )
+                                                Spacer(Modifier.height(6.dp))
+                                                Text(
+                                                    text = "请在 115 App 确认",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCode2,
+                                        contentDescription = null,
+                                        tint = Color(0xFF334155),
+                                        modifier = Modifier.size(64.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = state.qrStatusText,
+                            color = if (state.qrScanned) FlowColors.Emerald else FlowColors.TextSecondary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.saveQrToGallery(context) },
+                                enabled = state.qrBitmap != null && !state.qrExpired,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, tint = FlowColors.Cyan, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("存相册扫码", color = FlowColors.Cyan, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.startQrLogin(onLoginSuccess) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = FlowColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("刷新二维码", color = FlowColors.TextPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
 
                 AnimatedVisibility(visible = !state.errorMessage.isNullOrBlank()) {
                     Text(
@@ -231,46 +507,12 @@ fun LoginScreen(
                     Text(
                         text = state.infoMessage.orEmpty(),
                         color = FlowColors.Emerald,
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
-                }
-
-                // 渐变主按钮
-                Button(
-                    onClick = { viewModel.submitLogin(onLoginSuccess) },
-                    enabled = !state.isLoading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(0.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(FlowColors.BrandGradient, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (state.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color(0xFF04131E),
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            Text(
-                                text = "登录进入视频流",
-                                color = Color(0xFF04131E),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             // 备用入口（风控兜底，不干扰主视觉）
             Row(
@@ -291,7 +533,7 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = "凭证仅保存在本机，直连 115 官方服务器",
                 color = FlowColors.TextMuted,
