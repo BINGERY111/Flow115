@@ -23,7 +23,8 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-22"
 
 $reg = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
 if ($reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {
-    $parts = $reg.ProxyServer.Split(":")
+    $rawProxy = ($reg.ProxyServer -replace '^https?://', '').TrimEnd('/')
+    $parts = $rawProxy.Split(":")
     if ($parts.Length -eq 2) {
         $env:JAVA_TOOL_OPTIONS = "-Dhttp.proxyHost=$($parts[0]) -Dhttp.proxyPort=$($parts[1]) -Dhttps.proxyHost=$($parts[0]) -Dhttps.proxyPort=$($parts[1])"
     }

@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -30,7 +31,8 @@ class FeedPlayerPool(
         val onVideoSize: (pageIndex: Int, width: Int, height: Int) -> Unit,
         val onPlaybackState: (pageIndex: Int, state: Int, isPlaying: Boolean) -> Unit,
         val onError: (pageIndex: Int, error: PlaybackException) -> Unit,
-        val onVideoEnded: (pageIndex: Int) -> Unit
+        val onVideoEnded: (pageIndex: Int) -> Unit,
+        val onUnsupportedAudio: (pageIndex: Int) -> Unit = {}
     )
 
     class PlayerSlot(
@@ -42,6 +44,7 @@ class FeedPlayerPool(
         var boundUrl: String = ""
         var boundMode: QualityMode = QualityMode.INSTANT_M3U8
         var hasRenderedFirstFrame: Boolean = false
+        var reportedUnsupportedAudio: Boolean = false
         var listener: Player.Listener? = null
     }
 
@@ -256,6 +259,7 @@ class FeedPlayerPool(
         slot.boundUrl = streamUrl
         slot.boundMode = mode
         slot.hasRenderedFirstFrame = false
+        slot.reportedUnsupportedAudio = false
 
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -289,6 +293,15 @@ class FeedPlayerPool(
             override fun onPlayerError(error: PlaybackException) {
                 if (slot.boundPageIndex == pageIndex) {
                     callbacks?.onError(pageIndex, error)
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (slot.boundPageIndex != pageIndex || slot.reportedUnsupportedAudio) return
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audioGroups.isNotEmpty() && audioGroups.none { it.isSupported }) {
+                    slot.reportedUnsupportedAudio = true
+                    callbacks?.onUnsupportedAudio(pageIndex)
                 }
             }
         }

@@ -19,6 +19,14 @@
     @retrofit2.http.* <methods>;
 }
 
+# Preserve Media3 FFmpeg audio decoder (loaded via reflection & JNI by DefaultRenderersFactory)
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keepclasseswithmembernames class androidx.media3.decoder.ffmpeg.** {
+    native <methods>;
+}
+-keep class androidx.media3.decoder.** { *; }
+-dontwarn androidx.media3.decoder.ffmpeg.**
+
 # Preserve Media3 & OkHttp optional references
 -dontwarn okhttp3.**
 -dontwarn okio.**

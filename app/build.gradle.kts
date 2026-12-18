@@ -12,8 +12,8 @@ android {
         applicationId = "com.flow115.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
 
         buildConfigField(
             "String",
@@ -108,6 +108,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.database)
+    implementation(libs.jellyfin.media3.ffmpeg)
 
     implementation(libs.okhttp)
     implementation(libs.retrofit)

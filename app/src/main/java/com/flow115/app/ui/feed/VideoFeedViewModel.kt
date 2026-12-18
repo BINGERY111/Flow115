@@ -132,6 +132,25 @@ class VideoFeedViewModel(
                             _autoSwipeEvents.tryEmit(next)
                         }
                     }
+                },
+                onUnsupportedAudio = { pageIdx ->
+                    val pageMode = _uiState.value.pageStates[pageIdx]?.activeQuality
+                    if (!isExiting && pageMode == QualityMode.ORIGINAL && pageIdx == _uiState.value.currentIndex) {
+                        val item = _uiState.value.items.getOrNull(pageIdx)
+                        if (item != null) {
+                            val resumePos = playerPool.currentPositionMs(pageIdx)
+                            showToast("原画音轨暂不支持，已自动切至极速音轨")
+                            preparePage(
+                                pageIndex = pageIdx,
+                                item = item,
+                                mode = QualityMode.INSTANT_M3U8,
+                                autoPlay = isHostActive,
+                                forceApiResolve = false,
+                                seekToMs = resumePos,
+                                forceReload = true
+                            )
+                        }
+                    }
                 }
             )
         )
