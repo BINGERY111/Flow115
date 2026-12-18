@@ -45,6 +45,11 @@ class FeedPlayerPool(
         var listener: Player.Listener? = null
     }
 
+    private val mediaAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+
     private val slots: List<PlayerSlot> = List(POOL_SIZE) { id ->
         PlayerSlot(id, createExoPlayer())
     }
@@ -68,6 +73,11 @@ class FeedPlayerPool(
     fun setPlaybackSpeed(speed: Float) {
         globalSpeed = speed
         getPlayerForPage(activePageIndex)?.playbackParameters = PlaybackParameters(speed)
+    }
+
+    fun setTargetPage(pageIndex: Int) {
+        if (isReleased || pageIndex < 0) return
+        activePageIndex = pageIndex
     }
 
     fun getPlayerForPage(pageIndex: Int): ExoPlayer? {
@@ -112,8 +122,9 @@ class FeedPlayerPool(
             activatePage(pageIndex)
         } else {
             slot.player.playWhenReady = false
-            slot.player.volume = 0f
             slot.player.pause()
+            slot.player.volume = 0f
+            slot.player.setAudioAttributes(mediaAudioAttributes, false)
         }
         return slot.player
     }
@@ -121,24 +132,35 @@ class FeedPlayerPool(
     fun activatePage(pageIndex: Int) {
         if (isReleased) return
         activePageIndex = pageIndex
+        // 先暂停并静音所有非当前槽位、释放它们的音频焦点，避免与当前视频抢占焦点
         slots.forEach { slot ->
-            val isTarget = slot.boundPageIndex == pageIndex
-            if (isTarget) {
-                slot.player.volume = 1f
-                slot.player.playbackParameters = PlaybackParameters(globalSpeed)
-                slot.player.repeatMode = if (globalRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                slot.player.playWhenReady = true
-            } else {
+            if (slot.boundPageIndex != pageIndex) {
                 slot.player.playWhenReady = false
+                slot.player.pause()
                 slot.player.volume = 0f
+                slot.player.setAudioAttributes(mediaAudioAttributes, false)
             }
         }
+        // 最后恢复当前槽位音量、音频焦点并启动播放
+        val target = slots.firstOrNull { it.boundPageIndex == pageIndex }?.player ?: return
+        target.setAudioAttributes(mediaAudioAttributes, true)
+        target.volume = 1f
+        target.playbackParameters = PlaybackParameters(globalSpeed)
+        target.repeatMode = if (globalRepeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        target.playWhenReady = true
+        target.play()
     }
 
     fun togglePlayPause(pageIndex: Int): Boolean {
+        if (isReleased) return false
         val player = getPlayerForPage(pageIndex) ?: return false
         val next = !player.playWhenReady
-        player.playWhenReady = next
+        if (next) {
+            activatePage(pageIndex)
+        } else {
+            player.playWhenReady = false
+            player.pause()
+        }
         return next
     }
 
@@ -152,6 +174,7 @@ class FeedPlayerPool(
         slots.forEach {
             it.player.playWhenReady = false
             it.player.pause()
+            it.player.setAudioAttributes(mediaAudioAttributes, false)
         }
     }
 
@@ -160,16 +183,17 @@ class FeedPlayerPool(
         activePageIndex = -1
         slots.forEach {
             it.player.playWhenReady = false
+            it.player.pause()
             it.player.volume = 0f
+            it.player.setAudioAttributes(mediaAudioAttributes, false)
             it.player.stop()
         }
     }
 
     fun resumeActive() {
         if (isReleased || activePageIndex < 0) return
-        getPlayerForPage(activePageIndex)?.let {
-            it.volume = 1f
-            it.playWhenReady = true
+        if (getPlayerForPage(activePageIndex) != null) {
+            activatePage(activePageIndex)
         }
     }
 
@@ -196,6 +220,7 @@ class FeedPlayerPool(
             slot.listener = null
             slot.player.playWhenReady = false
             slot.player.volume = 0f
+            slot.player.setAudioAttributes(mediaAudioAttributes, false)
             slot.player.stop()
             slot.player.clearMediaItems()
             slot.player.release()
@@ -292,14 +317,9 @@ class FeedPlayerPool(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
 
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(mediaAudioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
     }

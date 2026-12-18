@@ -184,6 +184,10 @@ class VideoFeedViewModel(
             }
         }
         lastSettledIndex = pageIndex
+        playerPool.setTargetPage(pageIndex)
+        if (isHostActive) {
+            wasPlayingBeforeHostPause = true
+        }
 
         _uiState.update {
             it.copy(
@@ -469,7 +473,9 @@ class VideoFeedViewModel(
         if (isExiting) return
         val idx = _uiState.value.currentIndex
         if (isHostActive) {
-            wasPlayingBeforeHostPause = playerPool.isActivePlayWhenReady(idx)
+            if (playerPool.getPlayerForPage(idx) != null) {
+                wasPlayingBeforeHostPause = playerPool.isActivePlayWhenReady(idx)
+            }
             isHostActive = false
         }
         playerPool.pauseAll()
