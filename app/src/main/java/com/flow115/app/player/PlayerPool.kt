@@ -91,8 +91,8 @@ class FeedPlayerPool(
         autoPlay: Boolean,
         seekToMs: Long = 0L,
         forceReload: Boolean = false
-    ): ExoPlayer {
-        check(!isReleased) { "FeedPlayerPool already released" }
+    ): ExoPlayer? {
+        if (isReleased) return null
 
         val existing = slots.firstOrNull { it.boundPageIndex == pageIndex }
         val slot = existing ?: pickSlotFor(pageIndex)
@@ -113,6 +113,7 @@ class FeedPlayerPool(
         } else {
             slot.player.playWhenReady = false
             slot.player.volume = 0f
+            slot.player.pause()
         }
         return slot.player
     }
@@ -141,9 +142,27 @@ class FeedPlayerPool(
         return next
     }
 
+    fun isActivePlayWhenReady(pageIndex: Int): Boolean {
+        if (isReleased) return false
+        return getPlayerForPage(pageIndex)?.playWhenReady == true
+    }
+
     fun pauseAll() {
         if (isReleased) return
-        slots.forEach { it.player.playWhenReady = false }
+        slots.forEach {
+            it.player.playWhenReady = false
+            it.player.pause()
+        }
+    }
+
+    fun stopAll() {
+        if (isReleased) return
+        activePageIndex = -1
+        slots.forEach {
+            it.player.playWhenReady = false
+            it.player.volume = 0f
+            it.player.stop()
+        }
     }
 
     fun resumeActive() {
@@ -170,10 +189,15 @@ class FeedPlayerPool(
     fun releaseAll() {
         if (isReleased) return
         isReleased = true
+        activePageIndex = -1
         callbacks = null
         slots.forEach { slot ->
             slot.listener?.let { slot.player.removeListener(it) }
             slot.listener = null
+            slot.player.playWhenReady = false
+            slot.player.volume = 0f
+            slot.player.stop()
+            slot.player.clearMediaItems()
             slot.player.release()
         }
     }

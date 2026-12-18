@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +33,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flow115.app.data.update.UpdateNotifier
 import com.flow115.app.ui.components.UpdateDialogHost
@@ -43,11 +48,18 @@ import com.flow115.app.ui.login.LoginViewModel
 import com.flow115.app.ui.theme.Flow115Theme
 import com.flow115.app.ui.theme.FlowColors
 
-private enum class AppDestination {
-    SPLASH,
-    LOGIN,
-    LIBRARY,
-    VIDEO_FEED
+private sealed interface AppDestination {
+    data object Splash : AppDestination
+    data object Login : AppDestination
+    data object Library : AppDestination
+    data class VideoFeed(val sessionId: Int) : AppDestination
+}
+
+private class ScopedViewModelStoreOwner : ViewModelStoreOwner {
+    override val viewModelStore: ViewModelStore = ViewModelStore()
+    fun clear() {
+        viewModelStore.clear()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -93,8 +105,8 @@ private fun Flow115Root(
     appContext: android.content.Context,
     openUpdateTrigger: Int
 ) {
-    var destination by remember { mutableStateOf(AppDestination.SPLASH) }
-    var feedSessionId by remember { mutableStateOf(0) }
+    var destination by remember { mutableStateOf<AppDestination>(AppDestination.Splash) }
+    var feedSessionId by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -105,9 +117,9 @@ private fun Flow115Root(
     LaunchedEffect(Unit) {
         container.sessionStore.hydrate()
         destination = if (container.sessionStore.currentCookie.isNotBlank()) {
-            AppDestination.LIBRARY
+            AppDestination.Library
         } else {
-            AppDestination.LOGIN
+            AppDestination.Login
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -137,7 +149,7 @@ private fun Flow115Root(
             label = "rootNav"
         ) { screen ->
             when (screen) {
-                AppDestination.SPLASH -> {
+                AppDestination.Splash -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -148,17 +160,17 @@ private fun Flow115Root(
                     }
                 }
 
-                AppDestination.LOGIN -> {
+                AppDestination.Login -> {
                     val loginVm: LoginViewModel = viewModel(
                         factory = simpleFactory { LoginViewModel(container.authManager, container.repository) }
                     )
                     LoginScreen(
                         viewModel = loginVm,
-                        onLoginSuccess = { destination = AppDestination.LIBRARY }
+                        onLoginSuccess = { destination = AppDestination.Library }
                     )
                 }
 
-                AppDestination.LIBRARY -> {
+                AppDestination.Library -> {
                     val libraryVm: LibraryViewModel = viewModel(
                         factory = simpleFactory {
                             LibraryViewModel(
@@ -175,30 +187,40 @@ private fun Flow115Root(
                         updateManager = container.updateManager,
                         onOpenVideoFeed = {
                             feedSessionId += 1
-                            destination = AppDestination.VIDEO_FEED
+                            destination = AppDestination.VideoFeed(feedSessionId)
                         },
-                        onLoggedOut = { destination = AppDestination.LOGIN }
+                        onLoggedOut = { destination = AppDestination.Login }
                     )
                 }
 
-                AppDestination.VIDEO_FEED -> {
-                    val feedVm: VideoFeedViewModel = viewModel(
-                        key = "feed_$feedSessionId",
-                        factory = simpleFactory {
-                            VideoFeedViewModel(
-                                appContext = appContext,
-                                repository = container.repository,
-                                sessionStore = container.sessionStore,
-                                playQueueHolder = container.playQueueHolder,
-                                videoCacheHolder = container.videoCacheHolder,
-                                videoDownloadManager = container.videoDownloadManager
-                            )
-                        }
-                    )
-                    VideoFeedScreen(
-                        viewModel = feedVm,
-                        onBack = { destination = AppDestination.LIBRARY }
-                    )
+                is AppDestination.VideoFeed -> {
+                    // 每个视频流会话拥有独立 ViewModelStore，退出时立刻停止并释放全部 ExoPlayer 实例
+                    val feedStoreOwner = remember(screen.sessionId) { ScopedViewModelStoreOwner() }
+                    DisposableEffect(feedStoreOwner) {
+                        onDispose { feedStoreOwner.clear() }
+                    }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides feedStoreOwner) {
+                        val feedVm: VideoFeedViewModel = viewModel(
+                            key = "feed_${screen.sessionId}",
+                            factory = simpleFactory {
+                                VideoFeedViewModel(
+                                    appContext = appContext,
+                                    repository = container.repository,
+                                    sessionStore = container.sessionStore,
+                                    playQueueHolder = container.playQueueHolder,
+                                    videoCacheHolder = container.videoCacheHolder,
+                                    videoDownloadManager = container.videoDownloadManager
+                                )
+                            }
+                        )
+                        VideoFeedScreen(
+                            viewModel = feedVm,
+                            onBack = {
+                                feedVm.exitAndStop()
+                                destination = AppDestination.Library
+                            }
+                        )
+                    }
                 }
             }
         }

@@ -86,6 +86,12 @@ class VideoFeedViewModel(
     private var progressPollingJob: Job? = null
     private var lastSettledIndex: Int = -1
     private var isDraggingProgress: Boolean = false
+    @Volatile
+    private var isHostActive: Boolean = true
+    @Volatile
+    private var isExiting: Boolean = false
+    @Volatile
+    private var wasPlayingBeforeHostPause: Boolean = true
 
     init {
         val initialQueue = playQueueHolder.queue.value
@@ -163,6 +169,7 @@ class VideoFeedViewModel(
     fun getPlayerForPage(pageIndex: Int): ExoPlayer? = playerPool.getPlayerForPage(pageIndex)
 
     fun onPageSettled(pageIndex: Int) {
+        if (isExiting) return
         val items = _uiState.value.items
         if (pageIndex !in items.indices) return
 
@@ -228,6 +235,7 @@ class VideoFeedViewModel(
         seekToMs: Long = 0L,
         forceReload: Boolean = false
     ) {
+        if (isExiting) return
         pageJobs[pageIndex]?.cancel()
         pageJobs[pageIndex] = viewModelScope.launch {
             val existingPlayer = playerPool.getPlayerForPage(pageIndex)
@@ -238,7 +246,11 @@ class VideoFeedViewModel(
                 if (seekToMs > 0L && existingPlayer.currentPosition < 3_000L) {
                     existingPlayer.seekTo(seekToMs)
                 }
-                if (autoPlay) playerPool.activatePage(pageIndex)
+                if (autoPlay && isHostActive && !isExiting) {
+                    playerPool.activatePage(pageIndex)
+                } else if (autoPlay && !isHostActive) {
+                    wasPlayingBeforeHostPause = true
+                }
                 return@launch
             }
 
@@ -253,12 +265,17 @@ class VideoFeedViewModel(
 
             repository.resolveStream(item, mode, forceApiResolve)
                 .onSuccess { stream ->
+                    if (isExiting) return@launch
+                    val shouldPlayNow = autoPlay && isHostActive
+                    if (autoPlay && !isHostActive) {
+                        wasPlayingBeforeHostPause = true
+                    }
                     playerPool.bindAndPrepare(
                         pageIndex = pageIndex,
                         pickCode = item.pickCode,
                         streamUrl = stream.url,
                         mode = stream.mode,
-                        autoPlay = autoPlay,
+                        autoPlay = shouldPlayNow,
                         seekToMs = seekToMs,
                         forceReload = forceReload || forceApiResolve
                     )
@@ -273,6 +290,7 @@ class VideoFeedViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (isExiting) return@launch
                     updatePageState(pageIndex) {
                         it.copy(
                             isBuffering = false,
@@ -285,6 +303,7 @@ class VideoFeedViewModel(
     }
 
     private fun handlePlaybackError(pageIndex: Int, error: PlaybackException) {
+        if (isExiting) return
         val items = _uiState.value.items
         val item = items.getOrNull(pageIndex) ?: return
         val fallbackKey = "${item.pickCode}_fallback"
@@ -350,7 +369,11 @@ class VideoFeedViewModel(
     }
 
     fun togglePlayPause(pageIndex: Int) {
-        playerPool.togglePlayPause(pageIndex)
+        if (isExiting) return
+        val next = playerPool.togglePlayPause(pageIndex)
+        if (pageIndex == _uiState.value.currentIndex) {
+            wasPlayingBeforeHostPause = next
+        }
     }
 
     fun cycleSpeed() {
@@ -443,17 +466,46 @@ class VideoFeedViewModel(
     }
 
     fun onHostPause() {
-        playerPool.pauseAll()
+        if (isExiting) return
         val idx = _uiState.value.currentIndex
+        if (isHostActive) {
+            wasPlayingBeforeHostPause = playerPool.isActivePlayWhenReady(idx)
+            isHostActive = false
+        }
+        playerPool.pauseAll()
+        syncCurrentProgress(idx)
+    }
+
+    fun onHostResume() {
+        if (isExiting || isHostActive) return
+        isHostActive = true
+        if (wasPlayingBeforeHostPause) {
+            playerPool.resumeActive()
+        }
+    }
+
+    /**
+     * 退出视频流页面时立即同步静音/停止并取消所有预加载任务，避免过渡动画期间或退回列表后残留声音。
+     */
+    fun exitAndStop() {
+        if (isExiting) return
+        isExiting = true
+        isHostActive = false
+        wasPlayingBeforeHostPause = false
+        val idx = _uiState.value.currentIndex
+        syncCurrentProgress(idx)
+        progressPollingJob?.cancel()
+        pageJobs.values.forEach { it.cancel() }
+        pageJobs.clear()
+        playerPool.stopAll()
+    }
+
+    private fun syncCurrentProgress(idx: Int) {
         val item = _uiState.value.items.getOrNull(idx) ?: return
         val posSec = (playerPool.currentPositionMs(idx) / 1000L).toInt()
         if (posSec >= 5) {
             viewModelScope.launch { repository.syncWatchProgress(item.pickCode, posSec) }
         }
-    }
-
-    fun onHostResume() {
-        playerPool.resumeActive()
     }
 
     fun clearToast() {
@@ -509,8 +561,7 @@ class VideoFeedViewModel(
     }
 
     override fun onCleared() {
-        progressPollingJob?.cancel()
-        pageJobs.values.forEach { it.cancel() }
+        exitAndStop()
         playerPool.releaseAll()
         super.onCleared()
     }

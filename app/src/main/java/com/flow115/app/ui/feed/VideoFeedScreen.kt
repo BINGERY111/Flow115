@@ -152,17 +152,21 @@ fun VideoFeedScreen(
         activity?.setImmersiveSystemBars(state.isLandscape)
     }
 
-    // 切后台自动暂停并上报进度
-    DisposableEffect(lifecycleOwner) {
+    // 切后台自动暂停并上报进度；离开页面时兜底停止播放
+    DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> viewModel.onHostPause()
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> viewModel.onHostPause()
                 Lifecycle.Event.ON_RESUME -> viewModel.onHostResume()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onHostPause()
+        }
     }
 
     BackHandler {
